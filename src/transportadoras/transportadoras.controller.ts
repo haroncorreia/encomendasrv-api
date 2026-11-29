@@ -36,19 +36,22 @@ export class TransportadorasController {
   ) {}
 
   @Get()
-  findAll() {
-    return this.transportadorasService.findAll();
+  findAll(@CurrentUser() user: JwtPayload) {
+    return this.transportadorasService.findAll(user);
   }
 
   @Get('removed')
   @Roles(Perfil.SUPER, Perfil.ADMIN)
-  findRemoved() {
-    return this.transportadorasService.findRemoved();
+  findRemoved(@CurrentUser() user: JwtPayload) {
+    return this.transportadorasService.findRemoved(user);
   }
 
   @Get(':id')
-  findOne(@Param('id', ParseUUIDPtPipe) id: string) {
-    return this.transportadorasService.findOne(id);
+  findOne(
+    @Param('id', ParseUUIDPtPipe) id: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.transportadorasService.findOne(id, user);
   }
 
   @Post()
@@ -62,7 +65,7 @@ export class TransportadorasController {
     return this.knex.transaction(async (trx) => {
       const transportadora = await this.transportadorasService.create(
         dto,
-        user.email,
+        user,
         trx,
       );
 
@@ -91,7 +94,7 @@ export class TransportadorasController {
       const transportadora = await this.transportadorasService.update(
         id,
         dto,
-        user.email,
+        user,
         trx,
       );
 
@@ -118,7 +121,7 @@ export class TransportadorasController {
     return this.knex.transaction(async (trx) => {
       const transportadora = await this.transportadorasService.restore(
         id,
-        user.email,
+        user,
         trx,
       );
 
@@ -144,7 +147,7 @@ export class TransportadorasController {
     @AuditoriaCtx() ctx: AuditoriaContext,
   ) {
     return this.knex.transaction(async (trx) => {
-      await this.transportadorasService.remove(id, user.email, trx);
+      await this.transportadorasService.remove(id, user, trx);
 
       await this.auditoriaService.registrarEmTrx(
         {

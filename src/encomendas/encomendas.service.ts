@@ -22,6 +22,10 @@ import { ImagensService } from '../imagens/imagens.service';
 import type { Imagem } from '../imagens/interfaces/imagem.interface';
 import { NotificacoesService } from '../notificacoes/notificacoes.service';
 import { Transportadora } from '../transportadoras/interfaces/transportadora.interface';
+import {
+  CAMPOS_TRANSPORTADORA_SEM_AUTORIA,
+  TransportadoraSemAutoria,
+} from '../transportadoras/transportadoras.constants';
 import { Usuario } from '../usuarios/interfaces/usuario.interface';
 import { Perfil } from '../usuarios/enums/perfil.enum';
 import { CreateEncomendaDto } from './dto/create-encomenda.dto';
@@ -79,7 +83,8 @@ type EncomendaComRelacionamentos = Encomenda & {
   recebido_por_usuario: UsuarioEncomendaInfo | null;
   entregue_por_usuario: UsuarioEncomendaInfo | null;
   entregue_para_usuario: UsuarioEncomendaInfo | null;
-  transportadora: Transportadora | null;
+  /** Sem as colunas de autoria, para todos os perfis (#220). */
+  transportadora: TransportadoraSemAutoria | null;
   imagens: Imagem[];
 };
 
@@ -436,19 +441,30 @@ export class EncomendasService {
     return usuarioEntreguePara.uuid;
   }
 
+  /**
+   * Transportadora informada na encomenda: ativa e do condomínio da encomenda
+   * (spec `isolamento-multitenant-encomendas`, card #220). A de outro
+   * condomínio dá a mesma 400 da inexistente. Sem condomínio (ex.: morador sem
+   * vínculo), a 400 vem sem consultar: `null` no `where` viraria `IS NULL`.
+   */
   private async validateTransportadora(
     uuidTransportadora: string | null | undefined,
+    uuidCondominio: string | null | undefined,
     trx?: Knex.Transaction,
   ): Promise<string | null> {
     if (uuidTransportadora === undefined || uuidTransportadora === null) {
       return null;
     }
 
-    const qb = trx ?? this.knex;
-    const transportadora = await qb('transportadoras')
-      .where({ uuid: uuidTransportadora })
-      .whereNull('deleted_at')
-      .first('uuid');
+    const transportadora = uuidCondominio
+      ? await (trx ?? this.knex)('transportadoras')
+          .where({
+            uuid: uuidTransportadora,
+            uuid_condominio: uuidCondominio,
+          })
+          .whereNull('deleted_at')
+          .first('uuid')
+      : undefined;
 
     if (!transportadora) {
       throw new BadRequestException(
@@ -645,12 +661,20 @@ export class EncomendasService {
               .whereNull('deleted_at')
               .select('uuid'),
           )
+          // Correlacionada com a encomenda (#220): o nome é comparado só com
+          // as transportadoras do condomínio de cada encomenda, e a consulta
+          // externa já está no escopo de quem chama. A tabela externa é
+          // `encomendas`, sem alias (`scopedListQuery`).
           .orWhereIn(
             'uuid_transportadora',
             this.knex('transportadoras')
-              .where('nome', 'like', term)
-              .whereNull('deleted_at')
-              .select('uuid'),
+              .where('transportadoras.nome', 'like', term)
+              .whereNull('transportadoras.deleted_at')
+              .where(
+                'transportadoras.uuid_condominio',
+                this.knex.ref(`${TABLE}.uuid_condominio`),
+              )
+              .select('transportadoras.uuid'),
           );
       });
     }
@@ -729,12 +753,16 @@ export class EncomendasService {
             'celular',
             'perfil',
           ),
+        // Sem as colunas de autoria, para todos os perfis (#220): nenhum
+        // cliente as lê na encomenda.
         uuidTransportadoras.length > 0
           ? qb<Transportadora>('transportadoras')
               .whereIn('uuid', uuidTransportadoras)
               .whereNull('deleted_at')
-              .select('*')
-          : Promise.resolve([] as Transportadora[]),
+              .select<TransportadoraSemAutoria[]>([
+                ...CAMPOS_TRANSPORTADORA_SEM_AUTORIA,
+              ])
+          : Promise.resolve([] as TransportadoraSemAutoria[]),
       ]);
 
     const condominiosByUuid = new Map(
@@ -1160,8 +1188,10 @@ export class EncomendasService {
     const actor = await this.findUsuarioAtivo(user.sub, trx);
     // O perfil do cadastro também conta (ex.: promovido a super na sessão).
     this.assertPodeRegistrarEncomenda(actor.perfil);
+    // A encomenda nasce no condomínio de quem registra.
     const uuidTransportadora = await this.validateTransportadora(
       dto.uuid_transportadora,
+      actor.uuid_condominio,
       trx,
     );
     const now = new Date();
@@ -1448,7 +1478,11 @@ export class EncomendasService {
     const uuidTransportadora =
       dto.uuid_transportadora === undefined
         ? undefined
-        : await this.validateTransportadora(dto.uuid_transportadora, trx);
+        : await this.validateTransportadora(
+            dto.uuid_transportadora,
+            encomenda.uuid_condominio,
+            trx,
+          );
 
     await qb<Encomenda>(TABLE)
       .where({ uuid })

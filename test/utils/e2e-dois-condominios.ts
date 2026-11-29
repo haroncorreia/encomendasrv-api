@@ -99,6 +99,12 @@ export interface FixtureDoisCondominios {
   encomendasCriadas: string[];
   /** Fotos inseridas por `inserirImagemFixture`, removidas no teardown. */
   imagensCriadas: string[];
+  /**
+   * Transportadoras a remover no teardown: as de `inserirTransportadoraFixture`
+   * e as que o teste criar pela API e registrar aqui. As do condomínio B saem
+   * todas, registradas ou não.
+   */
+  transportadorasCriadas: string[];
   /** Base dos valores únicos (e-mail, CPF, celular) desta instância. */
   sufixo: string;
   /** Contador de usuários inseridos, para os valores únicos. */
@@ -283,6 +289,41 @@ export async function inserirEncomendaFixture(
   return uuid;
 }
 
+export interface NovaTransportadoraFixture {
+  /** A, B ou outro condomínio gravado pelo próprio teste. */
+  condominio: Pick<CondominioFixture, 'uuid'>;
+  /** Pode repetir o nome de uma transportadora de outro condomínio (#220). */
+  nome: string;
+  /** Transportadora já excluída (soft delete). */
+  excluida?: boolean;
+}
+
+/**
+ * Insere uma transportadora direto no banco (sem passar pelas regras da API) e
+ * a registra para o teardown.
+ */
+export async function inserirTransportadoraFixture(
+  knex: Knex,
+  fixture: FixtureDoisCondominios,
+  dados: NovaTransportadoraFixture,
+): Promise<string> {
+  const uuid = randomUUID();
+  const agora = new Date();
+
+  await knex('transportadoras').insert({
+    uuid,
+    uuid_condominio: dados.condominio.uuid,
+    nome: dados.nome,
+    created_by: 'e2e-fixture',
+    updated_by: 'e2e-fixture',
+    deleted_at: dados.excluida ? agora : null,
+    deleted_by: dados.excluida ? 'e2e-fixture' : null,
+  });
+  fixture.transportadorasCriadas.push(uuid);
+
+  return uuid;
+}
+
 /** Diretório (relativo à raiz da api) dos arquivos de foto desta fixture. */
 function diretorioImagensFixture(fixture: FixtureDoisCondominios): string {
   return join('uploads', 'imagens', `e2e-dois-condominios-${fixture.sufixo}`);
@@ -432,6 +473,7 @@ export async function criarFixtureDoisCondominios(
     unidadesCriadas: [],
     encomendasCriadas: [],
     imagensCriadas: [],
+    transportadorasCriadas: [],
     sufixo: String(Date.now()).slice(-7),
     sequencia: 0,
   };
@@ -520,7 +562,8 @@ export async function criarFixtureDoisCondominios(
  * `inserirUsuarioFixture`), na ordem exigida pelas FKs. Também remove as
  * encomendas do condomínio B, as de titular da fixture e as registradas em
  * `encomendasCriadas`, com as fotos (registro e arquivo), os eventos e as
- * notificações delas.
+ * notificações delas, e as transportadoras do B e as registradas em
+ * `transportadorasCriadas`.
  */
 export async function removerFixtureDoisCondominios(
   knex: Knex,
@@ -578,5 +621,11 @@ export async function removerFixtureDoisCondominios(
   }
 
   await knex('unidades').whereIn('uuid', fixture.unidadesCriadas).del();
+  // A FK de `transportadoras.uuid_condominio` é RESTRICT (#220): as do B saem
+  // antes dele, inclusive as criadas pela API sob teste, com as registradas.
+  await knex('transportadoras')
+    .where('uuid_condominio', fixture.condominioB.uuid)
+    .orWhereIn('uuid', fixture.transportadorasCriadas)
+    .del();
   await knex('condominios').where({ uuid: fixture.condominioB.uuid }).del();
 }

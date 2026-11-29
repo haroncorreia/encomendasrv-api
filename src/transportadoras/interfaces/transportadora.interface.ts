@@ -1,5 +1,7 @@
 export interface Transportadora {
   uuid: string;
+  /** Condomínio dono do catálogo (card #220). */
+  uuid_condominio: string;
   nome: string;
   created_at: Date;
   created_by: string;

@@ -15,6 +15,11 @@ import {
   AcessoCondominioService,
   UsuarioComSituacaoCondominio,
 } from '../common/tenant/acesso-condominio.service';
+import { resolverCondominioDeCriacao } from '../common/tenant/condominio-de-criacao';
+import {
+  EscopoCondominio,
+  SEM_CONDOMINIO,
+} from '../common/tenant/escopo-condominio.service';
 import { KNEX_CONNECTION } from '../database/database.constants';
 import { Condominio } from '../condominios/interfaces/condominio.interface';
 import { Unidade } from '../unidades/interfaces/unidade.interface';
@@ -72,16 +77,21 @@ export type UsuarioDaSessao = Pick<
   UsuarioComSituacaoCondominio;
 
 /**
- * Escopo de um chamador não-`super` que não tem condomínio. Não corresponde a
- * nenhum usuário: falha fechado (listas vazias, 403 nas rotas por id).
+ * Escopo de condomínio do chamador: o sentinela e o tipo são os do helper
+ * compartilhado (`src/common/tenant/`), para a regra de criação do #167, que
+ * mora lá desde o #220, reconhecer o `SEM_CONDOMINIO` daqui. Reexportados
+ * para quem já os importava deste arquivo.
  */
-export const SEM_CONDOMINIO = Symbol('sem-condominio');
+export { SEM_CONDOMINIO };
+export type { EscopoCondominio };
 
-/**
- * Resultado de `resolverEscopoCondominio`: `null` = sem restrição (`super`);
- * string = uuid do condomínio do chamador; `SEM_CONDOMINIO` = nenhum.
- */
-export type EscopoCondominio = string | null | typeof SEM_CONDOMINIO;
+/** 403 da regra de criação do #167, com o texto de sempre. */
+const MENSAGENS_CRIACAO_USUARIO = {
+  semCondominio:
+    'Seu perfil não possui permissão para criar usuários sem condomínio vinculado.',
+  outroCondominio:
+    'Seu perfil não possui permissão para criar usuários em outro condomínio.',
+};
 
 const MENSAGEM_ACESSO_USUARIO =
   'Seu perfil não possui permissão para acessar este usuário.';
@@ -559,12 +569,15 @@ export class UsuariosService {
       return { uuid_condominio: null, uuid_unidade: unidade?.uuid ?? null };
     }
 
-    // `null` só para o ator super, que não tem restrição de condomínio.
+    // `null` só para o ator super, que não tem restrição de condomínio. A
+    // regra (403 do admin, 400 do super) é a do helper compartilhado.
     const escopo = await this.resolverEscopoCondominio(ator, trx);
-    const uuidCondominio =
-      escopo === null
-        ? await this.resolverCondominioDoSuper(dto.uuid_condominio, qb)
-        : this.condominioDoAtor(escopo, dto.uuid_condominio);
+    const uuidCondominio = await resolverCondominioDeCriacao(
+      escopo,
+      dto.uuid_condominio,
+      qb,
+      MENSAGENS_CRIACAO_USUARIO,
+    );
 
     if (!dto.unidade) {
       return { uuid_condominio: uuidCondominio, uuid_unidade: null };
@@ -580,67 +593,6 @@ export class UsuariosService {
     );
 
     return { uuid_condominio: uuidCondominio, uuid_unidade: unidade.uuid };
-  }
-
-  /**
-   * Condomínio de um funcionário criado por ator não-super: sempre o do
-   * próprio ator. Falha fechado (403) se ele não tiver condomínio ou se
-   * informar outro.
-   */
-  private condominioDoAtor(
-    escopo: string | typeof SEM_CONDOMINIO,
-    informado: string | undefined,
-  ): string {
-    if (escopo === SEM_CONDOMINIO) {
-      throw new ForbiddenException(
-        'Seu perfil não possui permissão para criar usuários sem condomínio vinculado.',
-      );
-    }
-
-    // O `@IsUUID` aceita maiúsculas: compara sem diferenciar caixa.
-    if (informado && informado.toLowerCase() !== escopo.toLowerCase()) {
-      throw new ForbiddenException(
-        'Seu perfil não possui permissão para criar usuários em outro condomínio.',
-      );
-    }
-
-    return escopo;
-  }
-
-  /**
-   * Condomínio escolhido pelo `super`: o informado, que precisa existir e não
-   * estar excluído, ou, sem ele, o único condomínio não excluído. Com nenhum
-   * ou mais de um, recusa (400) em vez de adivinhar.
-   */
-  private async resolverCondominioDoSuper(
-    informado: string | undefined,
-    qb: Knex | Knex.Transaction,
-  ): Promise<string> {
-    if (informado) {
-      const condominio = await qb<Condominio>('condominios')
-        .where({ uuid: informado })
-        .whereNull('deleted_at')
-        .first('uuid');
-
-      if (!condominio) {
-        throw new BadRequestException(
-          `Condomínio '${informado}' não encontrado.`,
-        );
-      }
-
-      return condominio.uuid;
-    }
-
-    const condominios = await qb<Condominio>('condominios')
-      .whereNull('deleted_at')
-      .limit(2)
-      .pluck('uuid');
-
-    if (condominios.length !== 1) {
-      throw new BadRequestException('Informe o condomínio (uuid_condominio).');
-    }
-
-    return condominios[0];
   }
 
   /**

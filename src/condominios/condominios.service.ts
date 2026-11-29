@@ -15,6 +15,7 @@ import {
   SEM_CONDOMINIO,
 } from '../common/tenant/escopo-condominio.service';
 import { KNEX_CONNECTION } from '../database/database.constants';
+import { TransportadorasService } from '../transportadoras/transportadoras.service';
 import { AlterarStatusCondominioDto } from './dto/alterar-status-condominio.dto';
 import { CreateCondominioDto } from './dto/create-condominio.dto';
 import { UpdateCondominioDto } from './dto/update-condominio.dto';
@@ -149,6 +150,7 @@ export class CondominiosService {
   constructor(
     @Inject(KNEX_CONNECTION) private readonly knex: Knex,
     private readonly escopoCondominio: EscopoCondominioService,
+    private readonly transportadorasService: TransportadorasService,
   ) {}
 
   private query(qb: Knex | Knex.Transaction = this.knex) {
@@ -246,9 +248,11 @@ export class CondominiosService {
   /**
    * Cria o condomínio já `ativo`, na transação da auditoria (spec
    * `gestao-condominios`, card #192). O CNPJ é único inclusive entre
-   * excluídos (409). Nasce sem cadastro público, pelo padrão da coluna (#159).
-   * Só o `super` chega aqui (`@Roles` da rota), e por isso a resposta é a
-   * linha completa.
+   * excluídos (409). Nasce sem cadastro público, pelo padrão da coluna (#159),
+   * e com a lista padrão de transportadoras, copiada na mesma transação
+   * (#220): se a cópia falhar, nem o condomínio nem a auditoria ficam
+   * gravados. Só o `super` chega aqui (`@Roles` da rota), e por isso a
+   * resposta é a linha completa.
    */
   async criar(
     dto: CreateCondominioDto,
@@ -276,6 +280,8 @@ export class CondominiosService {
         updated_by: user.email,
       }),
     );
+
+    await this.transportadorasService.copiarListaPadrao(uuid, trx);
 
     // Lido na mesma transação, com as colunas preenchidas pelo banco.
     const criado = await trx<Condominio>(TABLE).where({ uuid }).first();

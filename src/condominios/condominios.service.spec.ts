@@ -13,6 +13,7 @@ import {
 } from '../common/tenant/escopo-condominio.service';
 import { Perfil } from '../usuarios/enums/perfil.enum';
 import { CondominiosService } from './condominios.service';
+import { TransportadorasService } from '../transportadoras/transportadoras.service';
 
 /**
  * Escopo de condomínio nas rotas de `condominios` (spec
@@ -109,6 +110,13 @@ describe('CondominiosService: escopo de condomínio do chamador', () => {
   let colisoes: string[];
   /** `cadastro_publico` da linha inserida, como o banco a devolve (padrão da coluna). */
   let marcaPadraoDoBanco: unknown;
+  /**
+   * `TransportadorasService` simulado: só a cópia da lista padrão, que a
+   * criação de condomínio chama (#220).
+   */
+  let copiarListaPadrao: jest.Mock;
+  const transportadorasFalsas = () =>
+    ({ copiarListaPadrao }) as unknown as TransportadorasService;
 
   /**
    * Consulta de colisão do cadastro público, sobre `unidades` (#159): anota
@@ -270,6 +278,7 @@ describe('CondominiosService: escopo de condomínio do chamador', () => {
     falhaNaEscrita = undefined;
     colisoes = [];
     marcaPadraoDoBanco = false;
+    copiarListaPadrao = jest.fn().mockResolvedValue(undefined);
     knex = bancoEmMemoria();
     // O helper não consulta o banco aqui: só o `resolver` (simulado) o faria.
     escopoCondominio = new EscopoCondominioService(
@@ -280,7 +289,11 @@ describe('CondominiosService: escopo de condomínio do chamador', () => {
     resolver = jest
       .spyOn(escopoCondominio, 'resolver')
       .mockResolvedValue(escopo);
-    service = new CondominiosService(knex as unknown as Knex, escopoCondominio);
+    service = new CondominiosService(
+      knex as unknown as Knex,
+      escopoCondominio,
+      transportadorasFalsas(),
+    );
   }
 
   describe('findAll(user)', () => {
@@ -461,6 +474,7 @@ describe('CondominiosService: escopo de condomínio do chamador', () => {
       service = new CondominiosService(
         knex as unknown as Knex,
         escopoCondominio,
+        transportadorasFalsas(),
       );
     }
 
@@ -1012,6 +1026,7 @@ describe('CondominiosService: escopo de condomínio do chamador', () => {
       service = new CondominiosService(
         knex as unknown as Knex,
         escopoCondominio,
+        transportadorasFalsas(),
       );
     }
 
@@ -1081,6 +1096,45 @@ describe('CondominiosService: escopo de condomínio do chamador', () => {
         telefone: null,
         email: null,
       });
+    });
+
+    it('Condomínio criado já tem transportadoras: copia a lista padrão para o condomínio inserido, com o mesmo trx, logo depois do INSERT', async () => {
+      montarParaCriar();
+      const ordem: string[] = [];
+      copiarListaPadrao.mockImplementation(() => {
+        ordem.push(
+          chamadas.some((c) => c.metodo === 'insert')
+            ? 'cópia depois do insert'
+            : 'cópia antes do insert',
+        );
+        return Promise.resolve();
+      });
+
+      const criado = await criar({});
+
+      expect({
+        chamadas: copiarListaPadrao.mock.calls,
+        ordem,
+      }).toEqual({
+        chamadas: [[criado.uuid, trx]],
+        ordem: ['cópia depois do insert'],
+      });
+    });
+
+    it('Se a cópia falhar, o condomínio não é criado: criar rejeita com o erro da cópia, e a rota não chega a auditar (a transação dela desfaz o INSERT)', async () => {
+      montarParaCriar();
+      const falha = new Error('Falha simulada na cópia da lista padrão.');
+      copiarListaPadrao.mockRejectedValue(falha);
+
+      await expect(criar({})).rejects.toBe(falha);
+    });
+
+    it('CNPJ recusado (409) não copia a lista padrão', async () => {
+      montarParaCriar();
+
+      await erroDe(criar({ cnpj: CNPJ_A }));
+
+      expect(copiarListaPadrao).not.toHaveBeenCalled();
     });
 
     it('CNPJ de condomínio existente: 409 sem INSERT', async () => {
@@ -1192,6 +1246,7 @@ describe('CondominiosService: escopo de condomínio do chamador', () => {
       service = new CondominiosService(
         knex as unknown as Knex,
         escopoCondominio,
+        transportadorasFalsas(),
       );
     }
 
@@ -1485,6 +1540,7 @@ describe('CondominiosService.comTravaDoCadastroPublico (#159)', () => {
     service = new CondominiosService(
       knex as unknown as Knex,
       new EscopoCondominioService(knex as unknown as Knex),
+      { copiarListaPadrao: jest.fn() } as unknown as TransportadorasService,
     );
     aviso = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
   });

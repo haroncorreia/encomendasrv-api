@@ -58,13 +58,18 @@ export interface NovoUsuario {
   rotulo: string;
 }
 
-/** Tabelas que a fixture toca, para conferir que a limpeza não deixa resíduo. */
+/**
+ * Tabelas que a fixture toca, para conferir que a limpeza não deixa resíduo.
+ * `transportadoras` entra pela lista padrão que a criação de condomínio pela
+ * API grava (#220).
+ */
 export const TABELAS_DA_FIXTURE = [
   'condominios',
   'unidades',
   'usuarios',
   'encomendas',
   'condominio_modulos',
+  'transportadoras',
 ] as const;
 
 export type ContagemFixture = Record<
@@ -304,6 +309,11 @@ export class FixturePlataforma {
     if (condominios.length) {
       await this.knex('unidades').whereIn('uuid_condominio', condominios).del();
       await this.knex('condominio_modulos')
+        .whereIn('uuid_condominio', condominios)
+        .del();
+      // A lista padrão do condomínio criado pela API (#220): a FK de
+      // `transportadoras.uuid_condominio` é RESTRICT.
+      await this.knex('transportadoras')
         .whereIn('uuid_condominio', condominios)
         .del();
       await this.knex('condominios').whereIn('uuid', condominios).del();

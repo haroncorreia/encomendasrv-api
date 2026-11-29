@@ -1,12 +1,13 @@
 import { Module } from '@nestjs/common';
 import { AuditoriaModule } from '../auditoria/auditoria.module';
+import { EscopoCondominioService } from '../common/tenant/escopo-condominio.service';
 import { TransportadorasController } from './transportadoras.controller';
 import { TransportadorasService } from './transportadoras.service';
 
 @Module({
   imports: [AuditoriaModule],
   controllers: [TransportadorasController],
-  providers: [TransportadorasService],
+  providers: [TransportadorasService, EscopoCondominioService],
   exports: [TransportadorasService],
 })
 export class TransportadorasModule {}
