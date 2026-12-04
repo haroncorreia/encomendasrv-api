@@ -8,6 +8,9 @@ import { PushPayload } from './interfaces/push-payload.interface';
 const TABLE_DEVICE_TOKENS = 'device_tokens';
 const TABLE_USUARIOS = 'usuarios';
 
+/** Limite de tokens por `sendEachForMulticast` (FCM_MAX_BATCH_SIZE do firebase-admin). */
+const TAMANHO_MAXIMO_LOTE_FCM = 500;
+
 const INVALID_TOKEN_CODES = new Set([
   'messaging/registration-token-not-registered',
   'messaging/invalid-registration-token',
@@ -77,58 +80,80 @@ export class PushService {
     }
 
     const tokenStrings = tokens.map((t) => t.token);
-
-    try {
-      const response = await this.firebaseApp.messaging().sendEachForMulticast({
-        tokens: tokenStrings,
+    const message = {
+      notification: {
+        title: payload.title,
+        body: payload.body,
+      },
+      data: payload.data ?? {},
+      android: {
+        priority: 'high' as const,
         notification: {
-          title: payload.title,
-          body: payload.body,
+          channelId: 'encomendas',
+          sound: 'default',
         },
-        data: payload.data ?? {},
-        android: {
-          priority: 'high',
-          notification: {
-            channelId: 'encomendas',
+      },
+      apns: {
+        payload: {
+          aps: {
             sound: 'default',
+            badge: 1,
           },
         },
-        apns: {
-          payload: {
-            aps: {
-              sound: 'default',
-              badge: 1,
-            },
-          },
-        },
-      });
+      },
+    };
 
-      this.logger.debug(
-        `Push enviado: success=${response.successCount} failure=${response.failureCount} (usuarios=${uniqueUuids.length})`,
+    // O FCM aceita no máximo 500 tokens por envio, e o firebase-admin recusa
+    // a chamada inteira acima disso. Por isso o envio vai em lotes, um de
+    // cada vez, e a falha de um lote não impede os outros (spec
+    // `push-dispositivos`, card #237).
+    const invalidTokens: string[] = [];
+    let successCount = 0;
+    let failureCount = 0;
+    const totalLotes = Math.ceil(tokenStrings.length / TAMANHO_MAXIMO_LOTE_FCM);
+
+    for (let numero = 0; numero < totalLotes; numero++) {
+      const lote = tokenStrings.slice(
+        numero * TAMANHO_MAXIMO_LOTE_FCM,
+        (numero + 1) * TAMANHO_MAXIMO_LOTE_FCM,
       );
 
-      const invalidTokens: string[] = [];
-      response.responses.forEach((res, index) => {
-        if (!res.success && res.error) {
-          const code = res.error.code;
-          if (INVALID_TOKEN_CODES.has(code)) {
-            invalidTokens.push(tokenStrings[index]);
-          } else {
-            this.logger.warn(
-              `Falha de push (token=${tokenStrings[index].slice(0, 12)}…): ${code} - ${res.error.message}`,
-            );
+      try {
+        const response = await this.firebaseApp
+          .messaging()
+          .sendEachForMulticast({ tokens: lote, ...message });
+
+        successCount += response.successCount;
+        failureCount += response.failureCount;
+
+        // O índice da resposta é relativo ao lote.
+        response.responses.forEach((res, index) => {
+          if (!res.success && res.error) {
+            const code = res.error.code;
+            if (INVALID_TOKEN_CODES.has(code)) {
+              invalidTokens.push(lote[index]);
+            } else {
+              this.logger.warn(
+                `Falha de push (token=${lote[index].slice(0, 12)}…): ${code} - ${res.error.message}`,
+              );
+            }
           }
-        }
-      });
-
-      if (invalidTokens.length > 0) {
-        await this.markTokensInvalid(invalidTokens);
+        });
+      } catch (error) {
+        failureCount += lote.length;
+        this.logger.error(
+          `Falha geral ao enviar push via FCM (lote ${numero + 1} de ${totalLotes}, ${lote.length} tokens).`,
+          error instanceof Error ? error.stack : undefined,
+        );
       }
-    } catch (error) {
-      this.logger.error(
-        'Falha geral ao enviar push via FCM.',
-        error instanceof Error ? error.stack : undefined,
-      );
+    }
+
+    this.logger.debug(
+      `Push enviado: success=${successCount} failure=${failureCount} lotes=${totalLotes} (usuarios=${uniqueUuids.length})`,
+    );
+
+    if (invalidTokens.length > 0) {
+      await this.markTokensInvalid(invalidTokens);
     }
   }
 

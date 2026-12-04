@@ -361,4 +361,137 @@ describe('PushService: push só para usuários com acesso ativo', () => {
       expect.any(String),
     );
   });
+
+  /**
+   * Envio em lotes (spec `push-dispositivos`, change `push-em-lotes`, card
+   * #237): o FCM aceita no máximo 500 tokens por `sendEachForMulticast`, e o
+   * `firebase-admin` recusa a chamada inteira acima disso. O Firebase falso
+   * daqui recusa do mesmo jeito.
+   */
+  describe('envio em lotes de até 500 tokens', () => {
+    const LIMITE_FCM = 500;
+
+    const tokenDoUsuario = (i: number) => `token-lote-${i}`;
+    const uuidDoUsuario = (i: number) => `u-lote-${i}`;
+
+    /** `quantidade` usuários ativos, cada um com um token válido. */
+    const popular = (quantidade: number): string[] => {
+      const uuids: string[] = [];
+      for (let i = 0; i < quantidade; i++) {
+        tabelas.usuarios.push(usuario(uuidDoUsuario(i)));
+        tabelas.device_tokens.push(
+          dispositivo(`d-lote-${i}`, uuidDoUsuario(i), tokenDoUsuario(i)),
+        );
+        uuids.push(uuidDoUsuario(i));
+      }
+      return uuids;
+    };
+
+    beforeEach(() => {
+      tabelas.usuarios.length = 0;
+      tabelas.device_tokens.length = 0;
+      enviar.mockImplementation((mensagem: { tokens: string[] }) =>
+        mensagem.tokens.length > LIMITE_FCM
+          ? Promise.reject(
+              Object.assign(
+                new Error(
+                  `tokens list must not contain more than ${LIMITE_FCM} items`,
+                ),
+                { code: 'messaging/invalid-argument' },
+              ),
+            )
+          : Promise.resolve({
+              successCount: mensagem.tokens.length,
+              failureCount: 0,
+              responses: mensagem.tokens.map(() => ({ success: true })),
+            }),
+      );
+    });
+
+    const tamanhosDasChamadas = () =>
+      enviar.mock.calls.map(
+        ([mensagem]) => (mensagem as { tokens: string[] }).tokens.length,
+      );
+
+    it('1001 tokens: 3 envios (500, 500 e 1) e todos os tokens recebem, uma vez cada', async () => {
+      const uuids = popular(1001);
+
+      await service.sendToUsers(uuids, PAYLOAD);
+
+      expect(tamanhosDasChamadas()).toEqual([500, 500, 1]);
+      const enviados = tokensEnviados();
+      expect(enviados).toHaveLength(1001);
+      expect(new Set(enviados).size).toBe(1001);
+      expect(erroLogado).not.toHaveBeenCalled();
+    });
+
+    it('Exatamente 500 tokens: um envio só', async () => {
+      const uuids = popular(500);
+
+      await service.sendToUsers(uuids, PAYLOAD);
+
+      expect(tamanhosDasChamadas()).toEqual([500]);
+    });
+
+    it('Falha geral num lote não impede os outros e não propaga', async () => {
+      const uuids = popular(1001);
+      enviar.mockRejectedValueOnce(new Error('FCM indisponível'));
+
+      await expect(
+        service.sendToUsers(uuids, PAYLOAD),
+      ).resolves.toBeUndefined();
+
+      expect(tamanhosDasChamadas()).toEqual([500, 500, 1]);
+      expect(erroLogado).toHaveBeenCalledTimes(1);
+    });
+
+    it('Token inválido no 2º lote: só esse token é marcado como inválido', async () => {
+      const uuids = popular(1001);
+      const POSICAO_NO_LOTE = 3;
+      enviar
+        .mockImplementationOnce((mensagem: { tokens: string[] }) =>
+          Promise.resolve({
+            successCount: mensagem.tokens.length,
+            failureCount: 0,
+            responses: mensagem.tokens.map(() => ({ success: true })),
+          }),
+        )
+        .mockImplementationOnce((mensagem: { tokens: string[] }) =>
+          Promise.resolve({
+            successCount: mensagem.tokens.length - 1,
+            failureCount: 1,
+            responses: mensagem.tokens.map((_token, indice) =>
+              indice === POSICAO_NO_LOTE
+                ? {
+                    success: false,
+                    error: {
+                      code: 'messaging/registration-token-not-registered',
+                      message: 'Requested entity was not found.',
+                    },
+                  }
+                : { success: true },
+            ),
+          }),
+        );
+
+      await service.sendToUsers(uuids, PAYLOAD);
+
+      const lote2 = (enviar.mock.calls[1][0] as { tokens: string[] }).tokens;
+      const recusado = lote2[POSICAO_NO_LOTE];
+      const linhaRecusada = tabelas.device_tokens.find(
+        (d) => d.token === recusado,
+      )!;
+
+      expect(alteracoes).toEqual([
+        {
+          tabela: 'device_tokens',
+          uuids: [linhaRecusada.uuid],
+          dados: expect.objectContaining({
+            invalido_em: expect.any(Date) as Date,
+            updated_by: 'system@push',
+          }) as Linha,
+        },
+      ]);
+    });
+  });
 });
