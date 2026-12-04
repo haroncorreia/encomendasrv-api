@@ -6,6 +6,7 @@ import { FIREBASE_ADMIN } from './firebase-admin.constants';
 import { PushPayload } from './interfaces/push-payload.interface';
 
 const TABLE_DEVICE_TOKENS = 'device_tokens';
+const TABLE_USUARIOS = 'usuarios';
 
 const INVALID_TOKEN_CODES = new Set([
   'messaging/registration-token-not-registered',
@@ -44,11 +45,25 @@ export class PushService {
 
     let tokens: DeviceTokenRow[];
     try {
-      tokens = await this.knex<DeviceTokenRow>(TABLE_DEVICE_TOKENS)
-        .whereIn('uuid_usuario', uniqueUuids)
-        .whereNull('invalido_em')
-        .whereNull('deleted_at')
-        .select('uuid', 'token');
+      // Só entrega a usuário com acesso ativo: não excluído e aprovado, o mesmo
+      // critério do `JwtStrategy` (spec `push-dispositivos`, Issue #229).
+      // Revogar ou excluir não mexe nos tokens; reaprovar ou restaurar o
+      // usuário volta a entregar nos que ele já tinha. As colunas vão
+      // qualificadas porque `deleted_at` existe nas duas tabelas do JOIN.
+      tokens = await this.knex(TABLE_DEVICE_TOKENS)
+        .join(
+          TABLE_USUARIOS,
+          `${TABLE_DEVICE_TOKENS}.uuid_usuario`,
+          `${TABLE_USUARIOS}.uuid`,
+        )
+        .whereIn(`${TABLE_DEVICE_TOKENS}.uuid_usuario`, uniqueUuids)
+        .whereNull(`${TABLE_DEVICE_TOKENS}.invalido_em`)
+        .whereNull(`${TABLE_DEVICE_TOKENS}.deleted_at`)
+        .whereNull(`${TABLE_USUARIOS}.deleted_at`)
+        .whereNotNull(`${TABLE_USUARIOS}.aproved_at`)
+        .select<
+          DeviceTokenRow[]
+        >(`${TABLE_DEVICE_TOKENS}.uuid`, `${TABLE_DEVICE_TOKENS}.token`);
     } catch (error) {
       this.logger.error(
         'Falha ao buscar device_tokens para envio de push.',
