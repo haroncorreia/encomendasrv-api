@@ -18,6 +18,7 @@ import {
 } from '@nestjs/common';
 import { Knex } from 'knex';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { PrivacidadeRespostaService } from '../common/privacidade/privacidade-resposta.service';
 import { AcessoEncomendaService } from '../common/tenant/acesso-encomenda.service';
 import { KNEX_CONNECTION } from '../database/database.constants';
 import type { CoordenadasImagemDto } from './dto/coordenadas-imagem.dto';
@@ -93,6 +94,9 @@ export class ImagensService {
   constructor(
     @Inject(KNEX_CONNECTION) private readonly knex: Knex,
     private readonly acessoEncomenda: AcessoEncomendaService,
+    // A foto gravada pelo `super` sai como "plataforma" para quem não é
+    // `super` (spec `privacidade-dados-em-respostas`, card #239).
+    private readonly privacidade: PrivacidadeRespostaService,
   ) {
     this.ensureUploadDir();
   }
@@ -263,8 +267,9 @@ export class ImagensService {
     writeFileSync(caminhoAbsoluto, processada.buffer);
     unlinkSync(origemAbsoluta);
 
+    let imagem: Imagem;
     try {
-      return await this.persistir(
+      imagem = await this.persistir(
         {
           nomeArquivo: arquivo.filename,
           nomeOriginal: arquivo.originalname,
@@ -288,6 +293,9 @@ export class ImagensService {
       }
       throw error;
     }
+
+    // Fora do `try`: com o registro gravado, o arquivo não pode ser apagado.
+    return this.privacidade.mascararAutoriaDe(imagem, autor, trx);
   }
 
   private async persistir(
@@ -409,11 +417,24 @@ export class ImagensService {
     );
   }
 
-  async findAll(): Promise<Imagem[]> {
-    return this.knex<Imagem>(TABLE)
-      .whereNull('deleted_at')
-      .orderBy('created_at', 'desc')
-      .select('*');
+  /**
+   * `GET /imagens`. A rota é só do `super`, para quem o mascaramento da
+   * autoria não muda nada; passa pelo helper como as demais saídas (card
+   * #239), para não vazar se a rota for aberta a outro perfil.
+   */
+  async findAll(user: JwtPayload): Promise<Imagem[]> {
+    return this.privacidade.mascararAutoria(
+      await this.knex<Imagem>(TABLE)
+        .whereNull('deleted_at')
+        .orderBy('created_at', 'desc')
+        .select('*'),
+      user,
+    );
+  }
+
+  /** `GET /imagens/:id`, só do `super` pela rota: ver `findAll`. */
+  async findOneParaResposta(uuid: string, user: JwtPayload): Promise<Imagem> {
+    return this.privacidade.mascararAutoriaDe(await this.findOne(uuid), user);
   }
 
   async findByReferencia(
@@ -496,6 +517,10 @@ export class ImagensService {
       updated_by: user.email,
     });
 
-    return this.findOne(uuid, trx);
+    return this.privacidade.mascararAutoriaDe(
+      await this.findOne(uuid, trx),
+      user,
+      trx,
+    );
   }
 }

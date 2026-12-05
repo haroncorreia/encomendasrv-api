@@ -34,7 +34,7 @@ describe('AuthService: bloqueio de condomínio inativo', () => {
 
   let senhaHash: string;
   let findByEmailOuCpfCnpjComSenha: jest.Mock;
-  let findOne: jest.Mock;
+  let findOneInterno: jest.Mock;
   let registrar: jest.Mock;
   let sign: jest.Mock;
   let verify: jest.Mock;
@@ -64,7 +64,7 @@ describe('AuthService: bloqueio de condomínio inativo', () => {
 
   beforeEach(() => {
     findByEmailOuCpfCnpjComSenha = jest.fn();
-    findOne = jest.fn();
+    findOneInterno = jest.fn();
     registrar = jest.fn().mockResolvedValue(undefined);
     sign = jest.fn(
       (_payload: object, opcoes: { secret: string }) =>
@@ -84,7 +84,10 @@ describe('AuthService: bloqueio de condomínio inativo', () => {
     } as unknown as ConfigService;
 
     service = new AuthService(
-      { findByEmailOuCpfCnpjComSenha, findOne } as unknown as UsuariosService,
+      {
+        findByEmailOuCpfCnpjComSenha,
+        findOneInterno,
+      } as unknown as UsuariosService,
       {} as EmailService,
       {} as NotificacoesService,
       { registrar } as unknown as AuditoriaService,
@@ -232,7 +235,7 @@ describe('AuthService: bloqueio de condomínio inativo', () => {
     });
 
     it('Refresh depois da suspensão: CondominioInativoException e nenhum token novo', async () => {
-      findOne.mockResolvedValue(usuario(Perfil.MORADOR));
+      findOneInterno.mockResolvedValue(usuario(Perfil.MORADOR));
       estaBloqueado.mockResolvedValue(true);
 
       const erro = await erroDe(renovar());
@@ -243,7 +246,9 @@ describe('AuthService: bloqueio de condomínio inativo', () => {
     });
 
     it('revogado: a mensagem de sempre, sem consultar o condomínio', async () => {
-      findOne.mockResolvedValue(usuario(Perfil.MORADOR, { aproved_at: null }));
+      findOneInterno.mockResolvedValue(
+        usuario(Perfil.MORADOR, { aproved_at: null }),
+      );
       estaBloqueado.mockResolvedValue(true);
 
       const erro = await erroDe(renovar());
@@ -256,7 +261,7 @@ describe('AuthService: bloqueio de condomínio inativo', () => {
     });
 
     it('super vinculado a condomínio suspenso renova (consulta com null)', async () => {
-      findOne.mockResolvedValue(usuario(Perfil.SUPER));
+      findOneInterno.mockResolvedValue(usuario(Perfil.SUPER));
 
       await expect(renovar()).resolves.toEqual({
         access_token: expect.any(String),
@@ -266,7 +271,7 @@ describe('AuthService: bloqueio de condomínio inativo', () => {
     });
 
     it('condomínio liberado: tokens novos, como antes', async () => {
-      findOne.mockResolvedValue(usuario(Perfil.ADMIN));
+      findOneInterno.mockResolvedValue(usuario(Perfil.ADMIN));
 
       await expect(renovar()).resolves.toEqual({
         access_token: `token-${'a'.repeat(32)}`,
@@ -275,7 +280,7 @@ describe('AuthService: bloqueio de condomínio inativo', () => {
     });
 
     it('portaria liberada continua sem renovação, com a mensagem de sempre', async () => {
-      findOne.mockResolvedValue(usuario(Perfil.PORTARIA));
+      findOneInterno.mockResolvedValue(usuario(Perfil.PORTARIA));
 
       const erro = await erroDe(renovar());
 

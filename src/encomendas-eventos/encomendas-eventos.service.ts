@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { Knex } from 'knex';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { PrivacidadeRespostaService } from '../common/privacidade/privacidade-resposta.service';
 import { AcessoEncomendaService } from '../common/tenant/acesso-encomenda.service';
 import { KNEX_CONNECTION } from '../database/database.constants';
 import { Perfil } from '../usuarios/enums/perfil.enum';
@@ -56,6 +57,9 @@ export class EncomendasEventosService {
   constructor(
     @Inject(KNEX_CONNECTION) private readonly knex: Knex,
     private readonly acessoEncomenda: AcessoEncomendaService,
+    // O evento gravado pelo `super` sai como "plataforma" para quem não é
+    // `super` (spec `privacidade-dados-em-respostas`, card #239).
+    private readonly privacidade: PrivacidadeRespostaService,
   ) {}
 
   /**
@@ -268,11 +272,14 @@ export class EncomendasEventosService {
       total = Number(countResult?.count ?? 0);
     }
 
-    const data = await query
-      .select('*')
-      .orderBy(ORDEM_HISTORICO)
-      .offset(offset)
-      .limit(limit);
+    const data = await this.privacidade.mascararAutoria(
+      await query
+        .select('*')
+        .orderBy(ORDEM_HISTORICO)
+        .offset(offset)
+        .limit(limit),
+      user,
+    );
 
     if (isPaginated) {
       return {
@@ -334,11 +341,14 @@ export class EncomendasEventosService {
       total = Number(countResult?.count ?? 0);
     }
 
-    const data = await query
-      .select('*')
-      .orderBy(ORDEM_HISTORICO)
-      .offset(offset)
-      .limit(limit);
+    const data = await this.privacidade.mascararAutoria(
+      await query
+        .select('*')
+        .orderBy(ORDEM_HISTORICO)
+        .offset(offset)
+        .limit(limit),
+      user,
+    );
 
     if (isPaginated) {
       return {
@@ -356,7 +366,7 @@ export class EncomendasEventosService {
   async findOne(uuid: string, user: JwtPayload): Promise<EncomendaEvento> {
     const evento = await this.findActiveByUuid(uuid);
     await this.assertReadAccess(evento, user);
-    return evento;
+    return this.privacidade.mascararAutoriaDe(evento, user);
   }
 
   async restore(
@@ -386,7 +396,11 @@ export class EncomendasEventosService {
       updated_by: user.email,
     });
 
-    return this.findActiveByUuid(uuid, trx);
+    return this.privacidade.mascararAutoriaDe(
+      await this.findActiveByUuid(uuid, trx),
+      user,
+      trx,
+    );
   }
 
   async remove(

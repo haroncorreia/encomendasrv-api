@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { Knex } from 'knex';
 import { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { privacidadeSemMascara } from '../../test/utils/privacidade-sem-mascara';
 import { Perfil } from '../usuarios/enums/perfil.enum';
 import { DeviceTokensService } from './device-tokens.service';
 import { DeviceTokenPlatform } from './enums/device-token-platform.enum';
@@ -85,7 +86,10 @@ describe('DeviceTokensService.upsert: dono do token e log de reatribuição', ()
 
   beforeEach(() => {
     linhas = [];
-    service = new DeviceTokensService(bancoEmMemoria() as unknown as Knex);
+    service = new DeviceTokensService(
+      bancoEmMemoria() as unknown as Knex,
+      privacidadeSemMascara,
+    );
     aviso = jest
       .spyOn(Logger.prototype, 'warn')
       .mockImplementation(() => undefined);

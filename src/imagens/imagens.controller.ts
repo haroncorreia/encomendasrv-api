@@ -45,14 +45,17 @@ export class ImagensController {
   // `isolar-encomendas-e-derivados`, card #122.
   @Get()
   @Roles(Perfil.SUPER)
-  findAll() {
-    return this.imagensService.findAll();
+  findAll(@CurrentUser() user: JwtPayload) {
+    return this.imagensService.findAll(user);
   }
 
   @Get(':id')
   @Roles(Perfil.SUPER)
-  findOne(@Param('id', ParseUUIDPtPipe) id: string) {
-    return this.imagensService.findOne(id);
+  findOne(
+    @Param('id', ParseUUIDPtPipe) id: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.imagensService.findOneParaResposta(id, user);
   }
 
   /** A quem pode ler a encomenda da foto (regra de `GET /encomendas/:id`). */

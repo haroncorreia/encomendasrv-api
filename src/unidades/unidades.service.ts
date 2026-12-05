@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { Knex } from 'knex';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { PrivacidadeRespostaService } from '../common/privacidade/privacidade-resposta.service';
 import { EscopoCondominioService } from '../common/tenant/escopo-condominio.service';
 import { KNEX_CONNECTION } from '../database/database.constants';
 import { Perfil } from '../usuarios/enums/perfil.enum';
@@ -33,6 +34,9 @@ export class UnidadesService {
   constructor(
     @Inject(KNEX_CONNECTION) private readonly knex: Knex,
     private readonly escopoCondominio: EscopoCondominioService,
+    // A autoria do `super` sai como "plataforma" para quem não é `super`
+    // (spec `privacidade-dados-em-respostas`, card #239).
+    private readonly privacidade: PrivacidadeRespostaService,
   ) {}
 
   private get query() {
@@ -83,11 +87,14 @@ export class UnidadesService {
       await this.escopoCondominio.resolver(user),
     );
 
-    return query
-      .orderBy('created_at', 'desc')
-      .orderBy('uuid', 'asc')
-      .offset(offset)
-      .limit(limit);
+    return this.privacidade.mascararAutoria(
+      await query
+        .orderBy('created_at', 'desc')
+        .orderBy('uuid', 'asc')
+        .offset(offset)
+        .limit(limit),
+      user,
+    );
   }
 
   /**
@@ -107,11 +114,14 @@ export class UnidadesService {
     );
     this.applyFilters(query, filters);
 
-    return query
-      .orderBy('created_at', 'desc')
-      .orderBy('uuid', 'asc')
-      .offset(offset)
-      .limit(limit);
+    return this.privacidade.mascararAutoria(
+      await query
+        .orderBy('created_at', 'desc')
+        .orderBy('uuid', 'asc')
+        .offset(offset)
+        .limit(limit),
+      user,
+    );
   }
 
   async findOne(uuid: string, user: JwtPayload): Promise<Unidade> {
@@ -131,7 +141,7 @@ export class UnidadesService {
         throw new ForbiddenException(MENSAGEM_LEITURA_UNIDADE);
       }
 
-      return unidade;
+      return this.privacidade.mascararAutoriaDe(unidade, user);
     }
 
     this.escopoCondominio.assertMesmoCondominio(
@@ -140,7 +150,7 @@ export class UnidadesService {
       MENSAGEM_LEITURA_UNIDADE,
     );
 
-    return unidade;
+    return this.privacidade.mascararAutoriaDe(unidade, user);
   }
 
   async remove(
@@ -211,7 +221,7 @@ export class UnidadesService {
       throw new NotFoundException(`Unidade com uuid ${uuid} não encontrada.`);
     }
 
-    return restaurada;
+    return this.privacidade.mascararAutoriaDe(restaurada, user, trx);
   }
 
   async hardRemove(uuid: string, trx?: Knex.Transaction): Promise<void> {

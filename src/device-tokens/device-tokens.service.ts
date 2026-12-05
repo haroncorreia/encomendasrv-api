@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Knex } from 'knex';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { PrivacidadeRespostaService } from '../common/privacidade/privacidade-resposta.service';
 import { KNEX_CONNECTION } from '../database/database.constants';
 import { UpsertDeviceTokenDto } from './dto/upsert-device-token.dto';
 import { DeviceToken } from './interfaces/device-token.interface';
@@ -27,7 +28,12 @@ function estadoDoToken(
 export class DeviceTokensService {
   private readonly logger = new Logger(DeviceTokensService.name);
 
-  constructor(@Inject(KNEX_CONNECTION) private readonly knex: Knex) {}
+  constructor(
+    @Inject(KNEX_CONNECTION) private readonly knex: Knex,
+    // Na reatribuição, o `created_by` continua o do primeiro dono: o do
+    // `super` sai como "plataforma" para quem não é `super` (card #239).
+    private readonly privacidade: PrivacidadeRespostaService,
+  ) {}
 
   /**
    * Registra o token do aparelho para quem chama. O token identifica a
@@ -80,7 +86,10 @@ export class DeviceTokensService {
         }
       }
 
-      return this.findByUuid(existente.uuid);
+      return this.privacidade.mascararAutoriaDe(
+        await this.findByUuid(existente.uuid),
+        user,
+      );
     }
 
     const uuid = randomUUID();
@@ -99,7 +108,10 @@ export class DeviceTokensService {
       updated_by: user.email,
     });
 
-    return this.findByUuid(uuid);
+    return this.privacidade.mascararAutoriaDe(
+      await this.findByUuid(uuid),
+      user,
+    );
   }
 
   async removeByToken(token: string, user: JwtPayload): Promise<void> {

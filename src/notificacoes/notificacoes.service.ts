@@ -11,6 +11,7 @@ import { Cron } from '@nestjs/schedule';
 import { Knex } from 'knex';
 import twilio, { Twilio } from 'twilio';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { PrivacidadeRespostaService } from '../common/privacidade/privacidade-resposta.service';
 import { AcessoCondominioService } from '../common/tenant/acesso-condominio.service';
 import { EscopoCondominioService } from '../common/tenant/escopo-condominio.service';
 import { KNEX_CONNECTION } from '../database/database.constants';
@@ -50,6 +51,9 @@ export class NotificacoesService {
     private readonly pushService: PushService,
     private readonly acessoCondominio: AcessoCondominioService,
     private readonly escopoCondominio: EscopoCondominioService,
+    // A notificação gravada pelo `super` sai como "plataforma" para quem não
+    // é `super` (spec `privacidade-dados-em-respostas`, card #239).
+    private readonly privacidade: PrivacidadeRespostaService,
   ) {
     const accountSid = this.configService.get<string>('TWILIO_ACCOUNT_SID');
     const authToken = this.configService.get<string>('TWILIO_AUTH_TOKEN');
@@ -655,11 +659,14 @@ export class NotificacoesService {
   ): Promise<Notificacao[]> {
     const { offset, limit } = this.resolvePagination(pagination);
 
-    return this.scopedQuery(user)
-      .select('*')
-      .orderBy('created_at', 'desc')
-      .offset(offset)
-      .limit(limit);
+    return this.privacidade.mascararAutoria(
+      await this.scopedQuery(user)
+        .select('*')
+        .orderBy('created_at', 'desc')
+        .offset(offset)
+        .limit(limit),
+      user,
+    );
   }
 
   async findByFilters(
@@ -675,22 +682,28 @@ export class NotificacoesService {
 
     this.applyFilters(query, effectiveFilters);
 
-    return query.orderBy('created_at', 'desc').offset(offset).limit(limit);
+    return this.privacidade.mascararAutoria(
+      await query.orderBy('created_at', 'desc').offset(offset).limit(limit),
+      user,
+    );
   }
 
   async findNotRead(user: JwtPayload): Promise<Notificacao[]> {
-    return this.knex<Notificacao>(TABLE)
-      .whereNull('deleted_at')
-      .andWhere('uuid_usuario', user.sub)
-      .whereNull('lido_em')
-      .orderBy('created_at', 'desc')
-      .select('*');
+    return this.privacidade.mascararAutoria(
+      await this.knex<Notificacao>(TABLE)
+        .whereNull('deleted_at')
+        .andWhere('uuid_usuario', user.sub)
+        .whereNull('lido_em')
+        .orderBy('created_at', 'desc')
+        .select('*'),
+      user,
+    );
   }
 
   async findOne(uuid: string, user: JwtPayload): Promise<Notificacao> {
     const notificacao = await this.findActiveByUuid(uuid);
     this.assertReadAccess(notificacao, user);
-    return notificacao;
+    return this.privacidade.mascararAutoriaDe(notificacao, user);
   }
 
   async markAsRead(
@@ -708,7 +721,11 @@ export class NotificacoesService {
       updated_by: user.email,
     });
 
-    return this.findActiveByUuid(uuid, trx);
+    return this.privacidade.mascararAutoriaDe(
+      await this.findActiveByUuid(uuid, trx),
+      user,
+      trx,
+    );
   }
 
   async markManyAsRead(
@@ -746,10 +763,14 @@ export class NotificacoesService {
       updated_by: user.email,
     });
 
-    return qb<Notificacao>(TABLE)
-      .whereIn('uuid', uuids)
-      .whereNull('deleted_at')
-      .select('*');
+    return this.privacidade.mascararAutoria(
+      await qb<Notificacao>(TABLE)
+        .whereIn('uuid', uuids)
+        .whereNull('deleted_at')
+        .select('*'),
+      user,
+      trx,
+    );
   }
 
   async markAllAsRead(
@@ -797,7 +818,11 @@ export class NotificacoesService {
       updated_by: user.email,
     });
 
-    return this.findActiveByUuid(uuid, trx);
+    return this.privacidade.mascararAutoriaDe(
+      await this.findActiveByUuid(uuid, trx),
+      user,
+      trx,
+    );
   }
 
   async remove(

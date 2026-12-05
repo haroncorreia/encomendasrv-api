@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { Knex } from 'knex';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { privacidadeSemMascara } from '../../test/utils/privacidade-sem-mascara';
 import {
   EscopoCondominio,
   EscopoCondominioService,
@@ -217,6 +218,7 @@ describe('TransportadorasService: escopo e unicidade nas escritas', () => {
     service = new TransportadorasService(
       knexForaDaTrx as unknown as Knex,
       escopoCondominio,
+      privacidadeSemMascara,
     );
   }
 
@@ -405,6 +407,7 @@ describe('TransportadorasService: escopo e unicidade nas escritas', () => {
         const leitura = new TransportadorasService(
           bancoEmMemoria() as unknown as Knex,
           escopoCondominio,
+          privacidadeSemMascara,
         );
 
         const removidas = await leitura.findRemoved(chamador(perfil));

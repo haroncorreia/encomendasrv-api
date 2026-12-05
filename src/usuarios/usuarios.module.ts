@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuditoriaModule } from '../auditoria/auditoria.module';
+import { PrivacidadeModule } from '../common/privacidade/privacidade.module';
 import { AcessoCondominioService } from '../common/tenant/acesso-condominio.service';
 import { UsuariosController } from './usuarios.controller';
 import { UsuariosService } from './usuarios.service';
@@ -9,7 +10,7 @@ import { UsuariosService } from './usuarios.service';
  * #192) para o `AuthModule`, que o usa no sign-in, na sessão e na renovação.
  */
 @Module({
-  imports: [AuditoriaModule],
+  imports: [AuditoriaModule, PrivacidadeModule],
   controllers: [UsuariosController],
   providers: [UsuariosService, AcessoCondominioService],
   exports: [UsuariosService, AcessoCondominioService],

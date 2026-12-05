@@ -186,7 +186,7 @@ export class AuthService {
     ctx: AuditoriaContext,
   ): Promise<SignUpResponse> {
     return this.knex.transaction(async (trx) => {
-      const usuario = await this.usuariosService.create(dto, 'SignUp', trx);
+      const usuario = await this.usuariosService.createAutoCadastro(dto, trx);
 
       if (usuario.perfil === Perfil.MORADOR) {
         await this.notificacoesService.registrarNotificacoesNovoMoradorEmTrx(
@@ -301,7 +301,7 @@ export class AuthService {
         secret: this.configService.get<string>('JWT_REFRESH_SECRET'),
       });
 
-      const usuario = await this.usuariosService.findOne(payload.sub);
+      const usuario = await this.usuariosService.findOneInterno(payload.sub);
       if (!usuario.aproved_at) {
         throw new UnauthorizedException(
           'Sessão inválida: acesso revogado ou conta removida.',

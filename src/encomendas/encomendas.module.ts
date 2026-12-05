@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AuditoriaModule } from '../auditoria/auditoria.module';
 import { AuthModule } from '../auth/auth.module';
+import { PrivacidadeModule } from '../common/privacidade/privacidade.module';
 import { AcessoEncomendaService } from '../common/tenant/acesso-encomenda.service';
 import { EscopoCondominioService } from '../common/tenant/escopo-condominio.service';
 import { EncomendasEventosModule } from '../encomendas-eventos/encomendas-eventos.module';
@@ -16,6 +17,7 @@ import { EncomendasService } from './encomendas.service';
     NotificacoesModule,
     AuthModule,
     ImagensModule,
+    PrivacidadeModule,
   ],
   controllers: [EncomendasController],
   // Regra única de acesso à encomenda (change `isolar-encomendas-e-derivados`),

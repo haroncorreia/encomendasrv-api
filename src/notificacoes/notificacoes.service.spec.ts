@@ -1,5 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { Knex } from 'knex';
+import { privacidadeSemMascara } from '../../test/utils/privacidade-sem-mascara';
 import { AcessoCondominioService } from '../common/tenant/acesso-condominio.service';
 import { EscopoCondominioService } from '../common/tenant/escopo-condominio.service';
 import { EncomendaStatus } from '../encomendas/enums/encomenda-status.enum';
@@ -108,6 +109,7 @@ describe('NotificacoesService: destinatários dos avisos por condomínio', () =>
       push as unknown as PushService,
       new AcessoCondominioService(knex),
       new EscopoCondominioService(knex),
+      privacidadeSemMascara,
     );
   });
 

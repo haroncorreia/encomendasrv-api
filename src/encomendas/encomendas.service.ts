@@ -13,7 +13,14 @@ import { isUUID } from 'class-validator';
 import { Knex } from 'knex';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { requireJwtSecret } from '../common/auth/require-jwt-secret.util';
+import { PrivacidadeRespostaService } from '../common/privacidade/privacidade-resposta.service';
+import {
+  FuncionarioEncomendaResumo,
+  projetarCondominio,
+  projetarFuncionarioEncomenda,
+} from '../common/privacidade/projecoes-privacidade';
 import { AcessoEncomendaService } from '../common/tenant/acesso-encomenda.service';
+import type { CondominioResposta } from '../condominios/condominios.service';
 import { Condominio } from '../condominios/interfaces/condominio.interface';
 import { KNEX_CONNECTION } from '../database/database.constants';
 import { Unidade } from '../unidades/interfaces/unidade.interface';
@@ -88,6 +95,27 @@ type EncomendaComRelacionamentos = Encomenda & {
   imagens: Imagem[];
 };
 
+/** Funcionário do recebimento ou da entrega, como quem lê o recebe. */
+type FuncionarioEncomendaResposta =
+  | UsuarioEncomendaInfo
+  | FuncionarioEncomendaResumo
+  | null;
+
+/**
+ * Encomenda como as rotas a devolvem (spec `privacidade-dados-em-respostas`,
+ * card #239): para quem não é `super`, o condomínio só com os campos de
+ * negócio e os funcionários do recebimento e da entrega reduzidos pelo perfil
+ * de quem lê. Os campos de primeiro nível são os mesmos.
+ */
+type EncomendaResposta = Omit<
+  EncomendaComRelacionamentos,
+  'condominio' | 'recebido_por_usuario' | 'entregue_por_usuario'
+> & {
+  condominio: CondominioResposta | null;
+  recebido_por_usuario: FuncionarioEncomendaResposta;
+  entregue_por_usuario: FuncionarioEncomendaResposta;
+};
+
 interface QrCodeEncomendaPayload {
   tipo: 'retirada';
   uuid_encomenda: string;
@@ -118,7 +146,64 @@ export class EncomendasService {
     private readonly configService: ConfigService,
     private readonly imagensService: ImagensService,
     private readonly acessoEncomenda: AcessoEncomendaService,
+    private readonly privacidade: PrivacidadeRespostaService,
   ) {}
+
+  /**
+   * As encomendas como `user` as recebe (spec `privacidade-dados-em-respostas`,
+   * card #239, Issues #230 e #193): para quem não é `super`, o condomínio só
+   * com os campos de negócio, o `recebido_por_usuario` e o
+   * `entregue_por_usuario` pela regra da decisão 6 do design, e a autoria do
+   * `super` (na encomenda, na unidade e nas `imagens[]`) como "plataforma". O
+   * titular e o `entregue_para_usuario` não mudam. O `super` recebe como antes.
+   * Ponto único de saída das rotas que devolvem encomenda com relacionamentos.
+   */
+  private async paraResposta(
+    encomendas: EncomendaComRelacionamentos[],
+    user: JwtPayload,
+    trx?: Knex.Transaction,
+  ): Promise<EncomendaResposta[]> {
+    const projetadas: EncomendaResposta[] = encomendas.map((encomenda) => ({
+      ...encomenda,
+      condominio: projetarCondominio(encomenda.condominio, user),
+      recebido_por_usuario: projetarFuncionarioEncomenda(
+        encomenda.recebido_por_usuario,
+        user,
+      ),
+      entregue_por_usuario: projetarFuncionarioEncomenda(
+        encomenda.entregue_por_usuario,
+        user,
+      ),
+    }));
+
+    return this.privacidade.mascararAutoria(projetadas, user, trx);
+  }
+
+  /** `paraResposta` de uma encomenda só. */
+  private async umaParaResposta(
+    encomenda: EncomendaComRelacionamentos,
+    user: JwtPayload,
+    trx?: Knex.Transaction,
+  ): Promise<EncomendaResposta> {
+    const [resposta] = await this.paraResposta([encomenda], user, trx);
+    return resposta;
+  }
+
+  /**
+   * Retorno das escritas: a encomenda gravada, sem relacionamentos, com a
+   * autoria do `super` como "plataforma" para quem não é `super` (card #239).
+   */
+  private async gravadaParaResposta(
+    uuid: string,
+    user: JwtPayload,
+    trx?: Knex.Transaction,
+  ): Promise<Encomenda> {
+    return this.privacidade.mascararAutoriaDe(
+      await this.findActiveByUuid(uuid, trx),
+      user,
+      trx,
+    );
+  }
 
   private getQrCodeSecret(): string {
     const valor =
@@ -817,9 +902,7 @@ export class EncomendasService {
   async findAll(
     user: JwtPayload,
     pagination: PaginationEncomendasDto,
-  ): Promise<
-    PaginatedResult<EncomendaComRelacionamentos> | EncomendaComRelacionamentos[]
-  > {
+  ): Promise<PaginatedResult<EncomendaResposta> | EncomendaResposta[]> {
     const isPaginated = Boolean(
       pagination.paginate || pagination.page !== undefined,
     );
@@ -851,7 +934,10 @@ export class EncomendasService {
       .offset(offset)
       .limit(limit);
 
-    const data = await this.enrichWithRelacionamentos(encomendas);
+    const data = await this.paraResposta(
+      await this.enrichWithRelacionamentos(encomendas),
+      user,
+    );
 
     if (isPaginated) {
       return {
@@ -869,9 +955,7 @@ export class EncomendasService {
   async findByFilters(
     filters: FilterEncomendasDto,
     user: JwtPayload,
-  ): Promise<
-    PaginatedResult<EncomendaComRelacionamentos> | EncomendaComRelacionamentos[]
-  > {
+  ): Promise<PaginatedResult<EncomendaResposta> | EncomendaResposta[]> {
     const isPaginated = Boolean(filters.paginate || filters.page !== undefined);
     const { offset, limit, page } = this.resolvePagination(filters);
 
@@ -895,7 +979,10 @@ export class EncomendasService {
       .offset(offset)
       .limit(limit);
 
-    const data = await this.enrichWithRelacionamentos(encomendas);
+    const data = await this.paraResposta(
+      await this.enrichWithRelacionamentos(encomendas),
+      user,
+    );
 
     if (isPaginated) {
       return {
@@ -910,40 +997,39 @@ export class EncomendasService {
     return data;
   }
 
-  async findPrevistas(
-    user: JwtPayload,
-  ): Promise<EncomendaComRelacionamentos[]> {
+  async findPrevistas(user: JwtPayload): Promise<EncomendaResposta[]> {
     const { query } = await this.scopedQuery(user);
     const encomendas = await query
       .andWhere('status', EncomendaStatus.PREVISTA)
       .select('*')
       .orderBy('created_at', 'desc');
 
-    return this.enrichWithRelacionamentos(encomendas);
+    return this.paraResposta(
+      await this.enrichWithRelacionamentos(encomendas),
+      user,
+    );
   }
 
-  async findAguardandoRetirada(
-    user: JwtPayload,
-  ): Promise<EncomendaComRelacionamentos[]> {
+  async findAguardandoRetirada(user: JwtPayload): Promise<EncomendaResposta[]> {
     const { query } = await this.scopedListQuery(user);
     const encomendas = await query
       .andWhere('status', EncomendaStatus.AGUARDANDO_RETIRADA)
       .select('*')
       .orderBy('created_at', 'desc');
 
-    return this.enrichWithRelacionamentos(encomendas);
+    return this.paraResposta(
+      await this.enrichWithRelacionamentos(encomendas),
+      user,
+    );
   }
 
-  async findOne(
-    uuid: string,
-    user: JwtPayload,
-  ): Promise<EncomendaComRelacionamentos> {
+  async findOne(uuid: string, user: JwtPayload): Promise<EncomendaResposta> {
     const encomenda = await this.findActiveByUuid(uuid);
     await this.assertReadAccess(encomenda, user);
     const [encomendaComRelacionamentos] = await this.enrichWithRelacionamentos([
       encomenda,
     ]);
-    return encomendaComRelacionamentos;
+    return this.umaParaResposta(encomendaComRelacionamentos, user);
   }
 
   async generateQrCodeToken(
@@ -1052,7 +1138,7 @@ export class EncomendasService {
     dto: LerQrCodeEncomendaDto,
     user: JwtPayload,
     trx?: Knex.Transaction,
-  ): Promise<EncomendaComRelacionamentos | EncomendaComRelacionamentos[]> {
+  ): Promise<EncomendaResposta | EncomendaResposta[]> {
     const qb = trx ?? this.knex;
     const payload = this.verifyQrCodeToken(dto.token);
 
@@ -1128,11 +1214,15 @@ export class EncomendasService {
         trx,
       );
 
-      return encomendasComRelacionamentos.map((item) => ({
-        ...item,
-        entregue_para_uuid_usuario: payload.uuid_usuario,
-        entregue_para_usuario: usuarioEntreguePara,
-      }));
+      return this.paraResposta(
+        encomendasComRelacionamentos.map((item) => ({
+          ...item,
+          entregue_para_uuid_usuario: payload.uuid_usuario,
+          entregue_para_usuario: usuarioEntreguePara,
+        })),
+        user,
+        trx,
+      );
     }
 
     const encomenda = await qb<Encomenda>(TABLE)
@@ -1169,11 +1259,15 @@ export class EncomendasService {
       encomenda,
     ]);
 
-    return {
-      ...encomendaComRelacionamentos,
-      entregue_para_uuid_usuario: payload.uuid_usuario,
-      entregue_para_usuario: usuarioEntreguePara,
-    };
+    return this.umaParaResposta(
+      {
+        ...encomendaComRelacionamentos,
+        entregue_para_uuid_usuario: payload.uuid_usuario,
+        entregue_para_usuario: usuarioEntreguePara,
+      },
+      user,
+      trx,
+    );
   }
 
   async create(
@@ -1462,7 +1556,7 @@ export class EncomendasService {
       );
     }
 
-    return this.findActiveByUuid(uuid, trx);
+    return this.gravadaParaResposta(uuid, user, trx);
   }
 
   async update(
@@ -1511,7 +1605,7 @@ export class EncomendasService {
         updated_by: user.email,
       });
 
-    return this.findActiveByUuid(uuid, trx);
+    return this.gravadaParaResposta(uuid, user, trx);
   }
 
   async updateStatus(
@@ -1656,7 +1750,7 @@ export class EncomendasService {
         trx,
       );
 
-      return this.findActiveByUuid(uuid, trx);
+      return this.gravadaParaResposta(uuid, user, trx);
     }
 
     if (dto.status === EncomendaStatus.RETIRADA) {
@@ -1753,7 +1847,7 @@ export class EncomendasService {
       trx,
     );
 
-    return this.findActiveByUuid(uuid, trx);
+    return this.gravadaParaResposta(uuid, user, trx);
   }
 
   async baixaAdministrativa(
@@ -1844,7 +1938,7 @@ export class EncomendasService {
       trx,
     );
 
-    return this.findActiveByUuid(uuid, trx);
+    return this.gravadaParaResposta(uuid, user, trx);
   }
 
   async restore(
@@ -1873,7 +1967,7 @@ export class EncomendasService {
       updated_by: user.email,
     });
 
-    return this.findActiveByUuid(uuid, trx);
+    return this.gravadaParaResposta(uuid, user, trx);
   }
 
   async remove(

@@ -11,6 +11,7 @@ import {
   MensagensCondominioDeCriacao,
   resolverCondominioDeCriacao,
 } from '../common/tenant/condominio-de-criacao';
+import { PrivacidadeRespostaService } from '../common/privacidade/privacidade-resposta.service';
 import { EscopoCondominioService } from '../common/tenant/escopo-condominio.service';
 import { KNEX_CONNECTION } from '../database/database.constants';
 import { Perfil } from '../usuarios/enums/perfil.enum';
@@ -82,6 +83,10 @@ export class TransportadorasService {
   constructor(
     @Inject(KNEX_CONNECTION) private readonly knex: Knex,
     private readonly escopoCondominio: EscopoCondominioService,
+    // A autoria do `super` sai como "plataforma" para quem não é `super`
+    // (spec `privacidade-dados-em-respostas`, card #239). Portaria e morador
+    // já não recebem as colunas de autoria (`colunasPara`).
+    private readonly privacidade: PrivacidadeRespostaService,
   ) {}
 
   private get query() {
@@ -207,7 +212,10 @@ export class TransportadorasService {
       escopo,
     );
 
-    return consulta.select(...this.colunasPara(user));
+    return this.privacidade.mascararAutoria(
+      await consulta.select(...this.colunasPara(user)),
+      user,
+    );
   }
 
   /**
@@ -227,7 +235,10 @@ export class TransportadorasService {
       escopo,
     );
 
-    return consulta.select(...this.colunasPara(user));
+    return this.privacidade.mascararAutoria(
+      await consulta.select(...this.colunasPara(user)),
+      user,
+    );
   }
 
   /** Ativa por uuid: 404 se não existe e 403 se é de outro condomínio. */
@@ -251,7 +262,7 @@ export class TransportadorasService {
       MENSAGEM_403_OUTRO_CONDOMINIO,
     );
 
-    return transportadora;
+    return this.privacidade.mascararAutoriaDe(transportadora, user);
   }
 
   /**
@@ -285,7 +296,11 @@ export class TransportadorasService {
       }),
     );
 
-    return this.buscarAtivaOuFalhar(uuid, qb);
+    return this.privacidade.mascararAutoriaDe(
+      await this.buscarAtivaOuFalhar(uuid, qb),
+      user,
+      trx,
+    );
   }
 
   async update(
@@ -311,7 +326,11 @@ export class TransportadorasService {
         }),
     );
 
-    return this.buscarAtivaOuFalhar(uuid, qb);
+    return this.privacidade.mascararAutoriaDe(
+      await this.buscarAtivaOuFalhar(uuid, qb),
+      user,
+      trx,
+    );
   }
 
   async remove(
@@ -353,7 +372,11 @@ export class TransportadorasService {
       updated_by: user.email,
     });
 
-    return this.buscarAtivaOuFalhar(uuid, qb);
+    return this.privacidade.mascararAutoriaDe(
+      await this.buscarAtivaOuFalhar(uuid, qb),
+      user,
+      trx,
+    );
   }
 
   /**

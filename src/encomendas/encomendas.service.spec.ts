@@ -7,6 +7,7 @@ import { BaixaAdministrativaEncomendaDto } from './dto/baixa-administrativa-enco
 import { CreateEncomendaDto } from './dto/create-encomenda.dto';
 import { UpdateEncomendaDto } from './dto/update-encomenda.dto';
 import { EncomendaRestricaoRetirada } from './enums/encomenda-restricao-retirada.enum';
+import { privacidadeSemMascara } from '../../test/utils/privacidade-sem-mascara';
 import { AcessoEncomendaService } from '../common/tenant/acesso-encomenda.service';
 import { EscopoCondominioService } from '../common/tenant/escopo-condominio.service';
 
@@ -40,6 +41,7 @@ describe('EncomendasService - Regras de exclusão para Portaria', () => {
       SEM_USO,
       SEM_USO,
       acessoLiberado(),
+      privacidadeSemMascara,
     );
   });
 
@@ -930,6 +932,7 @@ describe('EncomendasService - escopo das listas', () => {
       SEM_USO,
       SEM_USO,
       new AcessoEncomendaService(banco, new EscopoCondominioService(banco)),
+      privacidadeSemMascara,
     );
     // Lookup do próprio service, usado pelo escopo antes da regra única; mantido
     // para o mesmo cenário rodar contra as duas versões do escopo.

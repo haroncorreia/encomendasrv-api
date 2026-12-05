@@ -89,7 +89,8 @@ export class UsuariosController {
       );
     }
 
-    const result = await this.usuariosService.findOne(id);
+    // Com o chamador, na forma que ele recebe (card #239).
+    const result = await this.usuariosService.findOne(id, user);
     if (result.perfil === Perfil.SUPER && user.perfil !== Perfil.SUPER) {
       throw new NotFoundException(`Usuário com uuid ${id} não encontrado.`);
     }
@@ -159,6 +160,7 @@ export class UsuariosController {
         updateUsuarioDto,
         user.email,
         trx,
+        user,
       );
       await this.auditoriaService.registrarEmTrx(
         {

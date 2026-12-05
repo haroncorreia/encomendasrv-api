@@ -11,6 +11,12 @@ import {
 import * as bcrypt from 'bcrypt';
 import { Knex } from 'knex';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { PrivacidadeRespostaService } from '../common/privacidade/privacidade-resposta.service';
+import {
+  AprovadorResumo,
+  projetarAprovador,
+  projetarCondominio,
+} from '../common/privacidade/projecoes-privacidade';
 import {
   AcessoCondominioService,
   UsuarioComSituacaoCondominio,
@@ -21,6 +27,7 @@ import {
   SEM_CONDOMINIO,
 } from '../common/tenant/escopo-condominio.service';
 import { KNEX_CONNECTION } from '../database/database.constants';
+import type { CondominioResposta } from '../condominios/condominios.service';
 import { Condominio } from '../condominios/interfaces/condominio.interface';
 import { Unidade } from '../unidades/interfaces/unidade.interface';
 import { CreateUsuarioDto } from './dto/create-usuario.dto';
@@ -46,6 +53,26 @@ type UsuarioComCondominio = UsuarioSemCredenciais & {
   condominio: Condominio | null;
   unidade: Unidade | null;
   aprovado_por: UsuarioSemCredenciais | null;
+};
+
+/**
+ * Usuário como as rotas o devolvem (spec `privacidade-dados-em-respostas`,
+ * card #239): para quem não é `super`, o condomínio só com os campos de
+ * negócio e o aprovador resumido. Os campos de primeiro nível são os mesmos.
+ */
+type UsuarioResposta = Omit<
+  UsuarioComCondominio,
+  'condominio' | 'aprovado_por'
+> & {
+  condominio: CondominioResposta | null;
+  aprovado_por: UsuarioSemCredenciais | AprovadorResumo | null;
+};
+
+/** Dados de um usuário novo, do auto-cadastro ou do cadastro administrativo. */
+type DadosNovoUsuario = Omit<CreateUsuarioDto, 'unidade'> & {
+  unidade?: string;
+  perfil?: Perfil;
+  uuid_condominio?: string;
 };
 
 /** Condomínio e unidade gravados para um usuário novo. */
@@ -101,10 +128,43 @@ export class UsuariosService {
   constructor(
     @Inject(KNEX_CONNECTION) private readonly knex: Knex,
     private readonly acessoCondominio: AcessoCondominioService,
+    private readonly privacidade: PrivacidadeRespostaService,
   ) {}
 
   private get query() {
     return this.knex<Usuario>(TABLE).whereNull('deleted_at');
+  }
+
+  /**
+   * Os usuários como `ator` os recebe (spec `privacidade-dados-em-respostas`,
+   * card #239, Issues #230, #193 e #223): para quem não é `super`, o
+   * condomínio só com os campos de negócio, o aprovador como `{uuid, nome,
+   * email}` (o `super` vira "Plataforma") e a autoria do `super`, no usuário e
+   * na unidade, como "plataforma". O `super` recebe como antes. Ponto único de
+   * saída das rotas que devolvem usuário com os relacionamentos.
+   */
+  private async paraResposta(
+    usuarios: UsuarioComCondominio[],
+    ator: JwtPayload,
+    trx?: Knex.Transaction,
+  ): Promise<UsuarioResposta[]> {
+    const projetados: UsuarioResposta[] = usuarios.map((usuario) => ({
+      ...usuario,
+      condominio: projetarCondominio(usuario.condominio, ator),
+      aprovado_por: projetarAprovador(usuario.aprovado_por, ator),
+    }));
+
+    return this.privacidade.mascararAutoria(projetados, ator, trx);
+  }
+
+  /** `paraResposta` de um usuário só (consulta por id, retorno de escrita). */
+  private async umParaResposta(
+    usuario: UsuarioComCondominio,
+    ator: JwtPayload,
+    trx?: Knex.Transaction,
+  ): Promise<UsuarioResposta> {
+    const [resposta] = await this.paraResposta([usuario], ator, trx);
+    return resposta;
   }
 
   /**
@@ -318,15 +378,15 @@ export class UsuariosService {
     }));
   }
 
-  async findAll(user: JwtPayload): Promise<UsuarioComCondominio[]> {
+  async findAll(user: JwtPayload): Promise<UsuarioResposta[]> {
     const escopo = await this.resolverEscopoCondominio(user);
     const usuarios = await this.aplicarEscopoCondominio(this.query, escopo)
       .select('*')
       .orderBy('created_at', 'desc');
-    return this.enrichWithRelations(usuarios);
+    return this.paraResposta(await this.enrichWithRelations(usuarios), user);
   }
 
-  async findRemoved(user: JwtPayload): Promise<UsuarioComCondominio[]> {
+  async findRemoved(user: JwtPayload): Promise<UsuarioResposta[]> {
     const escopo = await this.resolverEscopoCondominio(user);
     const usuarios = await this.aplicarEscopoCondominio(
       this.knex<Usuario>(TABLE).whereNotNull('deleted_at'),
@@ -334,7 +394,7 @@ export class UsuariosService {
     )
       .select('*')
       .orderBy('deleted_at', 'desc');
-    return this.enrichWithRelations(usuarios);
+    return this.paraResposta(await this.enrichWithRelations(usuarios), user);
   }
 
   /**
@@ -351,7 +411,7 @@ export class UsuariosService {
    * porque o `@Roles` da rota barra morador). Clientes novos usam
    * `/moradores/pendentes` na fila.
    */
-  async findMoradores(user: JwtPayload): Promise<UsuarioComCondominio[]> {
+  async findMoradores(user: JwtPayload): Promise<UsuarioResposta[]> {
     const escopo = await this.resolverEscopoCondominio(user);
     const query = this.aplicarEscopoCondominio(
       this.query.where({ perfil: Perfil.MORADOR }),
@@ -365,7 +425,7 @@ export class UsuariosService {
     }
 
     const usuarios = await query.select('*').orderBy('created_at', 'desc');
-    return this.enrichWithRelations(usuarios);
+    return this.paraResposta(await this.enrichWithRelations(usuarios), user);
   }
 
   /**
@@ -373,9 +433,7 @@ export class UsuariosService {
    * de acesso dos clientes atuais (LiberarAcessoUsuariosPage, #119). Os
    * clientes legados montam a mesma fila a partir de `findMoradores()`.
    */
-  async findMoradoresPendentes(
-    user: JwtPayload,
-  ): Promise<UsuarioComCondominio[]> {
+  async findMoradoresPendentes(user: JwtPayload): Promise<UsuarioResposta[]> {
     const escopo = await this.resolverEscopoCondominio(user);
     const usuarios = await this.aplicarEscopoCondominio(
       this.query.where({ perfil: Perfil.MORADOR }).whereNull('aproved_at'),
@@ -383,10 +441,10 @@ export class UsuariosService {
     )
       .select('*')
       .orderBy('created_at', 'desc');
-    return this.enrichWithRelations(usuarios);
+    return this.paraResposta(await this.enrichWithRelations(usuarios), user);
   }
 
-  async findPorteiros(user: JwtPayload): Promise<UsuarioComCondominio[]> {
+  async findPorteiros(user: JwtPayload): Promise<UsuarioResposta[]> {
     const escopo = await this.resolverEscopoCondominio(user);
     const usuarios = await this.aplicarEscopoCondominio(
       this.query.where({ perfil: Perfil.PORTARIA }).whereNotNull('aproved_at'),
@@ -394,10 +452,24 @@ export class UsuariosService {
     )
       .select('*')
       .orderBy('created_at', 'desc');
-    return this.enrichWithRelations(usuarios);
+    return this.paraResposta(await this.enrichWithRelations(usuarios), user);
   }
 
-  async findOne(uuid: string): Promise<UsuarioComCondominio> {
+  /**
+   * `GET /usuarios/:id`: o usuário na forma que o `ator` recebe
+   * (`paraResposta`, card #239). O ator é obrigatório para nenhum chamador
+   * receber o registro cru sem perceber; o cru é o `findOneInterno`.
+   */
+  async findOne(uuid: string, ator: JwtPayload): Promise<UsuarioResposta> {
+    return this.umParaResposta(await this.findOneInterno(uuid), ator);
+  }
+
+  /**
+   * Usuário com os relacionamentos como está no banco: `condominio` e
+   * `aprovado_por` inteiros, autoria sem máscara. Só para uso interno
+   * (checagem de existência, renovação de sessão); não sai para a rota.
+   */
+  async findOneInterno(uuid: string): Promise<UsuarioComCondominio> {
     const usuario = await this.query.where({ uuid }).first();
     if (!usuario) {
       throw new NotFoundException(`Usuário com uuid ${uuid} não encontrado.`);
@@ -426,20 +498,54 @@ export class UsuariosService {
         : Promise.resolve(null),
     ]);
 
-    return {
+    const resultado: UsuarioComCondominio = {
       ...this.omitSenha(usuario),
       condominio,
       unidade,
       aprovado_por: aprovadorRaw ? this.omitSenha(aprovadorRaw) : null,
     };
+
+    return resultado;
   }
 
+  /**
+   * Cadastro administrativo (`POST /usuarios`): o condomínio é resolvido pelo
+   * `ator` (card #167), e o retorno vem na forma que ele recebe: a autoria do
+   * `super` sai como "plataforma" para quem não é `super` (card #239). O
+   * ator é obrigatório; o auto-cadastro é o `createAutoCadastro`.
+   */
   async create(
-    dto: Omit<CreateUsuarioDto, 'unidade'> & {
-      unidade?: string;
-      perfil?: Perfil;
-      uuid_condominio?: string;
-    },
+    dto: DadosNovoUsuario,
+    criadoPor: string | undefined,
+    trx: Knex.Transaction | undefined,
+    aprovadoPorUuid: string | undefined,
+    ator: JwtPayload,
+  ): Promise<UsuarioSemCredenciais> {
+    const usuario = await this.inserirUsuario(
+      dto,
+      criadoPor,
+      trx,
+      aprovadoPorUuid,
+      ator,
+    );
+    return this.privacidade.mascararAutoriaDe(usuario, ator, trx);
+  }
+
+  /**
+   * Auto-cadastro público (`POST /authenticate/sign-up`), sem ator: o
+   * condomínio e a unidade vêm da unidade informada e o perfil é sempre
+   * `morador`. Devolve o registro como gravado, para uso interno do sign-up.
+   */
+  async createAutoCadastro(
+    dto: DadosNovoUsuario,
+    trx?: Knex.Transaction,
+  ): Promise<UsuarioSemCredenciais> {
+    return this.inserirUsuario(dto, 'SignUp', trx);
+  }
+
+  /** Validação e gravação comuns aos dois cadastros; devolve o registro cru. */
+  private async inserirUsuario(
+    dto: DadosNovoUsuario,
     criadoPor?: string,
     trx?: Knex.Transaction,
     aprovadoPorUuid?: string,
@@ -686,13 +792,18 @@ export class UsuariosService {
     return this.unicaUnidade(unidades, codigo);
   }
 
+  /**
+   * Edição do próprio cadastro (`PATCH /usuarios/:id`): o retorno vem na
+   * forma que o `ator` recebe (`paraResposta`, card #239).
+   */
   async update(
     uuid: string,
     dto: UpdateUsuarioDto,
-    editadoPor?: string,
-    trx?: Knex.Transaction,
-  ): Promise<UsuarioComCondominio> {
-    await this.findOne(uuid);
+    editadoPor: string | undefined,
+    trx: Knex.Transaction | undefined,
+    ator: JwtPayload,
+  ): Promise<UsuarioResposta> {
+    await this.findOneInterno(uuid);
 
     if (dto.email) {
       const emailEmUso = await this.knex<Usuario>(TABLE)
@@ -797,12 +908,14 @@ export class UsuariosService {
         : Promise.resolve(null),
     ]);
 
-    return {
+    const resultado: UsuarioComCondominio = {
       ...usuarioSemCredenciais,
       condominio,
       unidade,
       aprovado_por: aprovadorRaw ? this.omitSenha(aprovadorRaw) : null,
     };
+
+    return this.umParaResposta(resultado, ator, trx);
   }
 
   async updateRole(
@@ -810,7 +923,7 @@ export class UsuariosService {
     perfil: Perfil,
     ator: JwtPayload,
     trx?: Knex.Transaction,
-  ): Promise<UsuarioComCondominio> {
+  ): Promise<UsuarioResposta> {
     await this.alvoDaEscritaNoEscopo(uuid, ator, trx);
 
     const qb = trx ?? this.knex;
@@ -849,12 +962,16 @@ export class UsuariosService {
         : Promise.resolve(null),
     ]);
 
-    return {
-      ...usuarioSemCredenciais,
-      condominio,
-      unidade,
-      aprovado_por: aprovadorRaw ? this.omitSenha(aprovadorRaw) : null,
-    };
+    return this.umParaResposta(
+      {
+        ...usuarioSemCredenciais,
+        condominio,
+        unidade,
+        aprovado_por: aprovadorRaw ? this.omitSenha(aprovadorRaw) : null,
+      },
+      ator,
+      trx,
+    );
   }
 
   /**
@@ -872,7 +989,7 @@ export class UsuariosService {
     unidade: string,
     ator: JwtPayload,
     trx?: Knex.Transaction,
-  ): Promise<UsuarioComCondominio> {
+  ): Promise<UsuarioResposta> {
     const { alvo } = await this.alvoDaEscritaNoEscopo(uuid, ator, trx);
 
     const qb = trx ?? this.knex;
@@ -919,12 +1036,16 @@ export class UsuariosService {
         : Promise.resolve(null),
     ]);
 
-    return {
-      ...usuarioSemCredenciais,
-      condominio,
-      unidade: unidadeAtualizada,
-      aprovado_por: aprovadorRaw ? this.omitSenha(aprovadorRaw) : null,
-    };
+    return this.umParaResposta(
+      {
+        ...usuarioSemCredenciais,
+        condominio,
+        unidade: unidadeAtualizada,
+        aprovado_por: aprovadorRaw ? this.omitSenha(aprovadorRaw) : null,
+      },
+      ator,
+      trx,
+    );
   }
 
   async remove(
@@ -992,7 +1113,7 @@ export class UsuariosService {
     uuid: string,
     ator: JwtPayload,
     trx?: Knex.Transaction,
-  ): Promise<UsuarioComCondominio> {
+  ): Promise<UsuarioResposta> {
     await this.alvoDaEscritaNoEscopo(uuid, ator, trx);
     const aprovadoPorUuid = ator.sub;
 
@@ -1031,19 +1152,23 @@ export class UsuariosService {
         .then((r) => r ?? null),
     ]);
 
-    return {
-      ...semCredenciais,
-      condominio,
-      unidade,
-      aprovado_por: aprovadorRaw ? this.omitSenha(aprovadorRaw) : null,
-    };
+    return this.umParaResposta(
+      {
+        ...semCredenciais,
+        condominio,
+        unidade,
+        aprovado_por: aprovadorRaw ? this.omitSenha(aprovadorRaw) : null,
+      },
+      ator,
+      trx,
+    );
   }
 
   async revogarUsuario(
     uuid: string,
     ator: JwtPayload,
     trx?: Knex.Transaction,
-  ): Promise<UsuarioComCondominio> {
+  ): Promise<UsuarioResposta> {
     await this.alvoDaEscritaNoEscopo(uuid, ator, trx);
 
     const qb = trx ?? this.knex;
@@ -1077,12 +1202,16 @@ export class UsuariosService {
         : Promise.resolve(null),
     ]);
 
-    return {
-      ...semCredenciais,
-      condominio,
-      unidade,
-      aprovado_por: null,
-    };
+    return this.umParaResposta(
+      {
+        ...semCredenciais,
+        condominio,
+        unidade,
+        aprovado_por: null,
+      },
+      ator,
+      trx,
+    );
   }
 
   /** Persiste o código de ativação e sua expiração no banco. */

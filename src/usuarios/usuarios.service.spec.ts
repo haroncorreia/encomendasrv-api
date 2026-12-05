@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Knex } from 'knex';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { privacidadeSemMascara } from '../../test/utils/privacidade-sem-mascara';
 import { AcessoCondominioService } from '../common/tenant/acesso-condominio.service';
 import { Perfil } from './enums/perfil.enum';
 import { SEM_CONDOMINIO, UsuariosService } from './usuarios.service';
@@ -74,6 +75,7 @@ describe('UsuariosService: escopo de condomínio do chamador', () => {
     service = new UsuariosService(
       knex as unknown as Knex,
       new AcessoCondominioService(knex as unknown as Knex),
+      privacidadeSemMascara,
     );
   }
 
@@ -340,6 +342,7 @@ describe('UsuariosService.create: condomínio do cadastro administrativo', () =>
     service = new UsuariosService(
       knexForaDaTrx as unknown as Knex,
       new AcessoCondominioService(knexForaDaTrx as unknown as Knex),
+      privacidadeSemMascara,
     );
   }
 
@@ -682,9 +685,8 @@ describe('UsuariosService.create: condomínio do cadastro administrativo', () =>
   it('auto-cadastro (SignUp, sem ator): o condomínio continua vindo da unidade', async () => {
     montar([condominio(CONDOMINIO_A), condominio(CONDOMINIO_B)]);
 
-    await service.create(
+    await service.createAutoCadastro(
       dto({ unidade: 'B101' }),
-      'SignUp',
       trx as unknown as Knex.Transaction,
     );
 
@@ -696,9 +698,8 @@ describe('UsuariosService.create: condomínio do cadastro administrativo', () =>
 
   describe('auto-cadastro só em condomínio com cadastro público (spec cadastro-publico-condominio, #159)', () => {
     const autoCadastro = (unidade: string) =>
-      service.create(
+      service.createAutoCadastro(
         dto({ unidade }),
-        'SignUp',
         trx as unknown as Knex.Transaction,
       );
 
@@ -764,9 +765,8 @@ describe('UsuariosService.create: condomínio do cadastro administrativo', () =>
 
   describe('auto-cadastro em condomínio inativo (spec bloqueio-condominio-inativo, #192)', () => {
     const autoCadastro = (unidade: string) =>
-      service.create(
+      service.createAutoCadastro(
         dto({ unidade }),
-        'SignUp',
         trx as unknown as Knex.Transaction,
       );
 
@@ -961,6 +961,7 @@ describe('UsuariosService: guarda de condomínio nas escritas (#163)', () => {
     service = new UsuariosService(
       knexForaDaTrx as unknown as Knex,
       new AcessoCondominioService(knexForaDaTrx as unknown as Knex),
+      privacidadeSemMascara,
     );
   });
 
@@ -1201,5 +1202,42 @@ describe('UsuariosService: guarda de condomínio nas escritas (#163)', () => {
         gravacoes: [],
       });
     });
+  });
+});
+
+/**
+ * As saídas das rotas passam pela privacidade das respostas (card #239), e
+ * para isso exigem quem chama: sem o ator, a chamada não compila, e um
+ * chamador novo não cai no registro cru sem perceber. O cru tem métodos
+ * internos explícitos (`findOneInterno`, `createAutoCadastro`). A verificação
+ * é do `tsc --noEmit`: se o ator voltar a ser opcional, as diretivas abaixo
+ * ficam sem uso e a checagem de tipos falha. As chamadas não são executadas.
+ */
+describe('UsuariosService: as rotas exigem quem chama (card #239)', () => {
+  it('findOne, update e create não compilam sem o ator', () => {
+    const service = new UsuariosService(
+      jest.fn() as unknown as Knex,
+      {} as AcessoCondominioService,
+      privacidadeSemMascara,
+    );
+    const dtoValido = {
+      nome: 'Novo Morador',
+      cpf_cnpj: '12345678901',
+      email: 'novo.morador@teste.com',
+      celular: '68999990000',
+      senha: 'Senha@123',
+    };
+
+    // Os demais argumentos vão todos: o que falta é só o ator.
+    const chamadasSemAtor = () => [
+      // @ts-expect-error `findOne` exige o ator; o registro cru é o `findOneInterno`.
+      service.findOne('uuid-qualquer'),
+      // @ts-expect-error `update` exige o ator.
+      service.update('uuid-qualquer', {}, 'quem@teste.com', undefined),
+      // @ts-expect-error `create` exige o ator; o auto-cadastro é o `createAutoCadastro`.
+      service.create(dtoValido, 'quem@teste.com', undefined, undefined),
+    ];
+
+    expect(chamadasSemAtor).toBeInstanceOf(Function);
   });
 });
