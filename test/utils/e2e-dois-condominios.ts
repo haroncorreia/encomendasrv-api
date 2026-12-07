@@ -4,7 +4,11 @@ import { join, normalize, sep } from 'path';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Knex } from 'knex';
-import { assinarAccessToken, PerfilE2E } from './e2e-usuarios';
+import {
+  assinarAccessToken,
+  garantirSuperE2E,
+  PerfilE2E,
+} from './e2e-usuarios';
 
 /**
  * Fixture de DOIS condomínios para os e2e de isolamento multi-tenant de
@@ -79,7 +83,10 @@ export interface FixtureDoisCondominios {
     excluido: UsuarioFixture;
   };
   tokens: {
-    /** `super` global (uuid do admin do seed com perfil super, como em `obterTokenSuperSemente`). */
+    /**
+     * `super` global: o `super` real dos e2e (`garantirSuperE2E`), sem
+     * condomínio. Desde o #222 (card #259) o perfil efetivo é o do banco.
+     */
     super: string;
     adminA: string;
     portariaA: string;
@@ -545,8 +552,15 @@ export async function criarFixtureDoisCondominios(
   const token = (usuario: UsuarioFixture, perfil: PerfilE2E = usuario.perfil) =>
     tokenDoUsuarioFixture(jwtService, configService, { ...usuario, perfil });
 
+  const superE2E = await garantirSuperE2E(knex);
+
   fixture.tokens = {
-    super: token(adminA, 'super'),
+    super: assinarAccessToken(jwtService, configService, {
+      sub: superE2E.uuid,
+      nome: superE2E.nome,
+      email: superE2E.email,
+      perfil: 'super',
+    }),
     adminA: token(adminA),
     portariaA: token(portariaA),
     moradorA: token(moradorA),

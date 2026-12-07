@@ -90,21 +90,14 @@ export class AuthController {
 
   /**
    * Valida o access token enviado no header Authorization: Bearer <token>.
-   * Retorna o payload decodificado do token.
+   * Retorna o payload decodificado do token e, aditivo, `trocar_senha` lido do
+   * banco (card #259).
    * GET /auth/validate-token
    */
   @Get('validate-token')
   @UseGuards(JwtAuthGuard)
   validateToken(@CurrentUser() user: JwtPayload) {
-    return {
-      valid: true,
-      usuario: {
-        uuid: user.sub,
-        nome: user.nome,
-        email: user.email,
-        perfil: user.perfil,
-      },
-    };
+    return this.authService.validateToken(user);
   }
 
   /**

@@ -8,11 +8,14 @@ import { App } from 'supertest/types';
 import { Knex } from 'knex';
 import { AppModule } from '../src/app.module';
 import { KNEX_CONNECTION } from '../src/database/database.constants';
+import { garantirSuperE2E, SUPER_E2E } from './utils/e2e-usuarios';
 
 const BASE_URL = '/usuarios';
 const AUTH_BASE = '/authenticate';
 const SEED_UNIDADE = '0303';
-const SEEDED_SUPER_EMAIL = 'admin@cfrecantoverde.com.br';
+// `super` real (perfil no banco): desde o #222 (card #259) o perfil efetivo
+// é o do banco, e o token `super` do admin do seed valeria como `admin`.
+const SUPER_EMAIL = SUPER_E2E.email;
 const SEEDED_ADMIN_EMAIL = 'admin@cfrecantoverde.com.br';
 const SEEDED_PORTARIA_EMAIL = 'portaria@cfrecantoverde.com.br';
 const SEEDED_MORADOR_EMAIL = 'pedro@cfrecantoverde.com.br';
@@ -69,10 +72,7 @@ describe('UsuariosModule (e2e)', () => {
       moradorUsuario,
       morador2Usuario,
     ] = await Promise.all([
-      knex('usuarios')
-        .where({ email: SEEDED_SUPER_EMAIL })
-        .whereNull('deleted_at')
-        .first('uuid', 'nome', 'email'),
+      garantirSuperE2E(knex),
       knex('usuarios')
         .where({ email: SEEDED_ADMIN_EMAIL })
         .whereNull('deleted_at')
@@ -112,9 +112,9 @@ describe('UsuariosModule (e2e)', () => {
       );
 
     superToken = buildToken(
-      superUsuario.uuid as string,
-      superUsuario.nome as string,
-      superUsuario.email as string,
+      superUsuario.uuid,
+      superUsuario.nome,
+      superUsuario.email,
       'super',
     );
     adminToken = buildToken(
@@ -1348,7 +1348,7 @@ describe('UsuariosModule (e2e)', () => {
     const auditoria = await knex('auditoria')
       .where({ method: 'DELETE' })
       .andWhere({ route: `${BASE_URL}/${hardDeleteTargetUuid}/hard` })
-      .andWhere({ user_mail: SEEDED_SUPER_EMAIL })
+      .andWhere({ user_mail: SUPER_EMAIL })
       .orderBy('created_at', 'desc')
       .first();
 

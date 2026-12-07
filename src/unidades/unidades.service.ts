@@ -1,15 +1,22 @@
 import {
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { Knex } from 'knex';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { PrivacidadeRespostaService } from '../common/privacidade/privacidade-resposta.service';
+import {
+  MensagensCondominioDeCriacao,
+  resolverCondominioDeCriacao,
+} from '../common/tenant/condominio-de-criacao';
 import { EscopoCondominioService } from '../common/tenant/escopo-condominio.service';
 import { KNEX_CONNECTION } from '../database/database.constants';
 import { Perfil } from '../usuarios/enums/perfil.enum';
+import { CreateUnidadeDto } from './dto/create-unidade.dto';
 import { FilterUnidadesDto } from './dto/filter-unidades.dto';
 import { PaginationUnidadesDto } from './dto/pagination-unidades.dto';
 import { Unidade } from './interfaces/unidade.interface';
@@ -22,6 +29,65 @@ const MENSAGEM_LEITURA_UNIDADE =
   'Seu perfil não possui permissão para acessar esta unidade.';
 const MENSAGEM_ALTERACAO_UNIDADE =
   'Seu perfil não possui permissão para modificar esta unidade.';
+
+/** 403 da regra de criação do #167, com o texto de unidades (card #259). */
+const MENSAGENS_CRIACAO: MensagensCondominioDeCriacao = {
+  semCondominio:
+    'Seu perfil não possui permissão para criar unidades sem condomínio vinculado.',
+  outroCondominio:
+    'Seu perfil não possui permissão para criar unidades em outro condomínio.',
+};
+
+const mensagem409CodigoEmUso = (codigo: string) =>
+  `A unidade '${codigo}' já existe neste condomínio.`;
+
+/** A unidade excluída é restaurada, e não cadastrada de novo (#214). */
+const mensagem409CodigoDeExcluida = (codigo: string) =>
+  `A unidade '${codigo}' já existe neste condomínio, mas está excluída. Restaure-a em vez de cadastrá-la de novo.`;
+
+/** Índice único `(uuid_condominio, unidade)` da Onda 3 (#159). */
+const INDICE_UNICO_CODIGO = 'unidades_uuid_condominio_unidade_unique';
+
+/**
+ * `ER_DUP_ENTRY` no índice único do código. Confere o texto do driver
+ * (`sqlMessage`), e não a `message` do knex, que começa com o SQL inteiro.
+ */
+function ehCodigoDuplicado(erro: unknown): boolean {
+  if (typeof erro !== 'object' || erro === null) {
+    return false;
+  }
+
+  const { code, sqlMessage, message } = erro as {
+    code?: unknown;
+    sqlMessage?: unknown;
+    message?: unknown;
+  };
+  const texto =
+    typeof sqlMessage === 'string'
+      ? sqlMessage
+      : typeof message === 'string'
+        ? message
+        : '';
+
+  return code === 'ER_DUP_ENTRY' && texto.includes(INDICE_UNICO_CODIGO);
+}
+
+/**
+ * Código da unidade horizontal (decisão 1 do design do card #259): quadra e
+ * lote com 2 dígitos cada, concatenados (quadra 1, lote 2 → `0102`), no
+ * formato que o cadastro público e os apps antigos já usam.
+ */
+function quadraELoteComDoisDigitos(
+  dto: Pick<CreateUnidadeDto, 'quadra' | 'lote'>,
+): {
+  quadra: string;
+  lote: string;
+  codigo: string;
+} {
+  const quadra = dto.quadra.padStart(2, '0');
+  const lote = dto.lote.padStart(2, '0');
+  return { quadra, lote, codigo: `${quadra}${lote}` };
+}
 
 /**
  * Unidades isoladas por condomínio (spec `isolamento-multitenant-unidades`,
@@ -151,6 +217,71 @@ export class UnidadesService {
     );
 
     return this.privacidade.mascararAutoriaDe(unidade, user);
+  }
+
+  /**
+   * Cria uma unidade (spec `cadastro-unidades`, card #259). O condomínio segue
+   * a regra dos outros cadastros (`resolverCondominioDeCriacao`): o admin cria
+   * só no próprio; o `super`, no informado ou no único não excluído. O código
+   * não se repete no condomínio, nem com uma unidade excluída: o 409 orienta a
+   * restauração. Roda na transação da auditoria: quando recusa, nada é gravado.
+   */
+  async create(
+    dto: CreateUnidadeDto,
+    user: JwtPayload,
+    trx?: Knex.Transaction,
+  ): Promise<Unidade> {
+    const qb = trx ?? this.knex;
+    const uuidCondominio = await resolverCondominioDeCriacao(
+      await this.escopoCondominio.resolver(user, trx),
+      dto.uuid_condominio,
+      qb,
+      MENSAGENS_CRIACAO,
+    );
+    const { quadra, lote, codigo } = quadraELoteComDoisDigitos(dto);
+
+    // Inclusive as excluídas: o índice único também as considera.
+    const existente = await qb<Unidade>(TABLE)
+      .where({ uuid_condominio: uuidCondominio, unidade: codigo })
+      .first('uuid', 'deleted_at');
+
+    if (existente) {
+      throw new ConflictException(
+        existente.deleted_at
+          ? mensagem409CodigoDeExcluida(codigo)
+          : mensagem409CodigoEmUso(codigo),
+      );
+    }
+
+    const uuid = randomUUID();
+    try {
+      await qb<Unidade>(TABLE).insert({
+        uuid,
+        uuid_condominio: uuidCondominio,
+        unidade: codigo,
+        quadra,
+        lote,
+        created_by: user.email,
+        updated_by: user.email,
+      });
+    } catch (erro) {
+      // Numa corrida, a checagem acima passa e o índice único recusa.
+      if (ehCodigoDuplicado(erro)) {
+        throw new ConflictException(mensagem409CodigoEmUso(codigo));
+      }
+      throw erro;
+    }
+
+    const criada = await qb<Unidade>(TABLE)
+      .where({ uuid })
+      .whereNull('deleted_at')
+      .first();
+
+    if (!criada) {
+      throw new NotFoundException(`Unidade com uuid ${uuid} não encontrada.`);
+    }
+
+    return this.privacidade.mascararAutoriaDe(criada, user, trx);
   }
 
   async remove(

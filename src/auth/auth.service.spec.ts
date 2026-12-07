@@ -35,6 +35,7 @@ describe('AuthService: bloqueio de condomínio inativo', () => {
   let senhaHash: string;
   let findByEmailOuCpfCnpjComSenha: jest.Mock;
   let findOneInterno: jest.Mock;
+  let findParaSessao: jest.Mock;
   let registrar: jest.Mock;
   let sign: jest.Mock;
   let verify: jest.Mock;
@@ -50,6 +51,8 @@ describe('AuthService: bloqueio de condomínio inativo', () => {
     extra: Partial<{
       uuid_condominio: string | null;
       aproved_at: Date | null;
+      deve_trocar_senha: boolean | number;
+      senha_provisoria_expira_em: Date | null;
     }> = {},
   ) => ({
     uuid: `uuid-${perfil}`,
@@ -59,12 +62,16 @@ describe('AuthService: bloqueio de condomínio inativo', () => {
     senha: senhaHash,
     uuid_condominio: CONDOMINIO,
     aproved_at: new Date('2026-01-01T00:00:00Z'),
+    // Como o MariaDB devolve: 0/1 e data nula para quem não tem provisória.
+    deve_trocar_senha: 0,
+    senha_provisoria_expira_em: null,
     ...extra,
   });
 
   beforeEach(() => {
     findByEmailOuCpfCnpjComSenha = jest.fn();
     findOneInterno = jest.fn();
+    findParaSessao = jest.fn();
     registrar = jest.fn().mockResolvedValue(undefined);
     sign = jest.fn(
       (_payload: object, opcoes: { secret: string }) =>
@@ -87,6 +94,7 @@ describe('AuthService: bloqueio de condomínio inativo', () => {
       {
         findByEmailOuCpfCnpjComSenha,
         findOneInterno,
+        findParaSessao,
       } as unknown as UsuariosService,
       {} as EmailService,
       {} as NotificacoesService,
@@ -222,9 +230,145 @@ describe('AuthService: bloqueio de condomínio inativo', () => {
           email: 'morador@teste.com',
           perfil: Perfil.MORADOR,
         },
+        trocar_senha: false,
       });
       expect(descricoesAuditadas()).toEqual(['Login realizado com sucesso.']);
     });
+  });
+
+  /**
+   * Senha provisória no sign-in (spec `cadastro-moradores-pelo-admin`, card
+   * #259, decisão 4 do design): a expiração vale para qualquer app e é
+   * conferida depois da senha; a resposta ganha `trocar_senha`.
+   */
+  describe('signIn: senha provisória (card #259)', () => {
+    const MENSAGEM_PROVISORIA_EXPIRADA =
+      "Sua senha provisória expirou. Use 'Esqueci minha senha' ou peça uma nova ao administrador.";
+    const UM_DIA_MS = 24 * 60 * 60 * 1000;
+
+    const entrar = (login: string, senha = SENHA) =>
+      service.signIn({ usuario: login, senha }, ctx);
+
+    const comProvisoria = (expiraEm: Date, deveTrocar: boolean | number = 1) =>
+      usuario(Perfil.MORADOR, {
+        deve_trocar_senha: deveTrocar,
+        senha_provisoria_expira_em: expiraEm,
+      });
+
+    it('Provisória vencida: 401 com a mensagem própria, auditado como as falhas, e nenhum token', async () => {
+      findByEmailOuCpfCnpjComSenha.mockResolvedValue(
+        comProvisoria(new Date(Date.now() - 1000)),
+      );
+
+      const erro = await erroDe(entrar('morador@teste.com'));
+
+      expect(erro).toBeInstanceOf(UnauthorizedException);
+      expect(erro.message).toBe(MENSAGEM_PROVISORIA_EXPIRADA);
+      // A mensagem de sempre (os apps a exibem) e, aditivo, o `codigo`, no
+      // padrão do CONDOMINIO_INATIVO (revisão do card #259).
+      expect((erro as UnauthorizedException).getResponse()).toEqual({
+        statusCode: 401,
+        error: 'Unauthorized',
+        message: MENSAGEM_PROVISORIA_EXPIRADA,
+        codigo: 'SENHA_PROVISORIA_EXPIRADA',
+      });
+      expect(descricoesAuditadas()).toEqual([
+        'Tentativa de login com senha provisória expirada.',
+      ]);
+      expect(registrar).toHaveBeenCalledWith(
+        expect.objectContaining({ user_mail: 'morador@teste.com' }),
+      );
+      expect(sign).not.toHaveBeenCalled();
+      expect(estaBloqueado).not.toHaveBeenCalled();
+    });
+
+    it('senha errada de quem tem provisória vencida: "Credenciais inválidas.", sem revelar a provisória', async () => {
+      findByEmailOuCpfCnpjComSenha.mockResolvedValue(
+        comProvisoria(new Date(Date.now() - UM_DIA_MS)),
+      );
+
+      const erro = await erroDe(entrar('morador@teste.com', 'Errada@123'));
+
+      expect(erro.message).toBe('Credenciais inválidas.');
+      expect(descricoesAuditadas()).toEqual([
+        'Tentativa de login com senha incorreta.',
+      ]);
+    });
+
+    it('Admin cria morador: com a provisória no prazo, entra e recebe trocar_senha: true', async () => {
+      findByEmailOuCpfCnpjComSenha.mockResolvedValue(
+        comProvisoria(new Date(Date.now() + UM_DIA_MS)),
+      );
+
+      const resposta = await entrar('morador@teste.com');
+
+      expect(resposta.trocar_senha).toBe(true);
+      expect(resposta.access_token).toEqual(expect.any(String));
+      expect(descricoesAuditadas()).toEqual(['Login realizado com sucesso.']);
+    });
+
+    it('a data de expiração só conta com a troca pendente: deve_trocar_senha 0 entra com trocar_senha: false', async () => {
+      findByEmailOuCpfCnpjComSenha.mockResolvedValue(
+        comProvisoria(new Date(Date.now() - UM_DIA_MS), 0),
+      );
+
+      await expect(entrar('morador@teste.com')).resolves.toMatchObject({
+        trocar_senha: false,
+      });
+    });
+
+    it('o boolean do driver também vale: deve_trocar_senha true entra com trocar_senha: true', async () => {
+      findByEmailOuCpfCnpjComSenha.mockResolvedValue(
+        comProvisoria(new Date(Date.now() + UM_DIA_MS), true),
+      );
+
+      await expect(entrar('morador@teste.com')).resolves.toMatchObject({
+        trocar_senha: true,
+      });
+    });
+  });
+
+  /**
+   * `GET /authenticate/validate-token` (revisão do card #259): as chaves de
+   * sempre, tiradas do token, e `trocar_senha` lida do banco, para o app
+   * limpar a marca local quando a senha foi trocada em outro aparelho ou pelo
+   * "Esqueci minha senha".
+   */
+  describe('validateToken: trocar_senha lido do banco (card #259)', () => {
+    const doToken = {
+      sub: 'uuid-morador',
+      nome: 'Nome No Token',
+      email: 'morador@teste.com',
+      perfil: Perfil.MORADOR,
+    };
+
+    it.each([
+      [1, true],
+      [true, true],
+      [0, false],
+      [false, false],
+    ])(
+      'deve_trocar_senha %p no banco: trocar_senha %p, com as chaves de antes',
+      async (noBanco, esperado) => {
+        findParaSessao.mockResolvedValue({
+          uuid: 'uuid-morador',
+          perfil: Perfil.MORADOR,
+          deve_trocar_senha: noBanco,
+        });
+
+        await expect(service.validateToken(doToken)).resolves.toEqual({
+          valid: true,
+          usuario: {
+            uuid: 'uuid-morador',
+            nome: 'Nome No Token',
+            email: 'morador@teste.com',
+            perfil: Perfil.MORADOR,
+          },
+          trocar_senha: esperado,
+        });
+        expect(findParaSessao).toHaveBeenCalledWith('uuid-morador');
+      },
+    );
   });
 
   describe('refreshTokens', () => {

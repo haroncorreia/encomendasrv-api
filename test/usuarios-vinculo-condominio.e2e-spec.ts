@@ -14,7 +14,11 @@ import {
   removerFixtureDoisCondominios,
   tokenDoUsuarioFixture,
 } from './utils/e2e-dois-condominios';
-import { assinarAccessToken, PerfilE2E } from './utils/e2e-usuarios';
+import {
+  assinarAccessToken,
+  obterTokenSuperE2E,
+  PerfilE2E,
+} from './utils/e2e-usuarios';
 
 const BASE_URL = '/usuarios';
 const SENHA = 'Senha@123';
@@ -172,6 +176,15 @@ describe('POST /usuarios: condomínio do funcionário (card #167, e2e)', () => {
     let adminSeed: UsuarioDoSeed;
     let portariaSeed: UsuarioDoSeed;
     let moradorSeed: UsuarioDoSeed;
+    /**
+     * `super` real (perfil no banco): desde o #222 (card #259) o perfil
+     * efetivo é o do banco, e o admin do seed com token `super` vale como
+     * admin.
+     */
+    let tokenDoSuper: string;
+
+    const tokenDoAtor = (ator: 'admin' | 'super') =>
+      ator === 'super' ? tokenDoSuper : tokenDe(adminSeed, 'admin');
 
     beforeAll(async () => {
       [adminSeed, portariaSeed, moradorSeed] = await Promise.all([
@@ -179,6 +192,7 @@ describe('POST /usuarios: condomínio do funcionário (card #167, e2e)', () => {
         buscarDoSeed(SEED_PORTARIA_EMAIL),
         buscarDoSeed(SEED_MORADOR_EMAIL),
       ]);
+      tokenDoSuper = await obterTokenSuperE2E(knex, jwtService, configService);
     });
 
     it('admin do seed cria portaria sem unidade (payload do app): ela nasce no condomínio do admin e lista as encomendas dele', async () => {
@@ -231,7 +245,7 @@ describe('POST /usuarios: condomínio do funcionário (card #167, e2e)', () => {
     });
 
     it('aceita o campo opcional uuid_condominio no corpo', async () => {
-      const res = await criarUsuario(tokenDe(adminSeed, 'super'), {
+      const res = await criarUsuario(tokenDoSuper, {
         ...payloadDoApp('admin', 'admin12'),
         uuid_condominio: adminSeed.uuid_condominio,
       });
@@ -242,7 +256,7 @@ describe('POST /usuarios: condomínio do funcionário (card #167, e2e)', () => {
     it('rejeita uuid_condominio que não é UUID (400), sem criar o usuário', async () => {
       const payload = payloadDoApp('admin', 'admin12uuid');
 
-      const res = await criarUsuario(tokenDe(adminSeed, 'super'), {
+      const res = await criarUsuario(tokenDoSuper, {
         ...payload,
         uuid_condominio: 'nao-e-uuid',
       });
@@ -261,7 +275,7 @@ describe('POST /usuarios: condomínio do funcionário (card #167, e2e)', () => {
       'cliente antigo (app 1.1.0 / web 1.2.0), ator %s: payload sem uuid_condominio continua 201 com o formato de resposta da v1.2.2, agora no único condomínio',
       async (ator) => {
         const res = await criarUsuario(
-          tokenDe(adminSeed, ator),
+          tokenDoAtor(ator),
           payloadDoApp('portaria', `legado${ator}`),
         );
 

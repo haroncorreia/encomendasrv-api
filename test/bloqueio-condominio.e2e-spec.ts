@@ -415,11 +415,15 @@ describe('Bloqueio de condomínio inativo (e2e)', () => {
       await reativar(condominio.uuid);
 
       const res = await entrar(condominio.morador.email).expect(200);
+      // Os campos de antes, mais o `trocar_senha` do card #259 (aditivo: os
+      // apps antigos o ignoram).
       expect(Object.keys(res.body).sort()).toEqual([
         'access_token',
         'refresh_token',
+        'trocar_senha',
         'usuario',
       ]);
+      expect(res.body.trocar_senha).toBe(false);
       expect(res.body.usuario).toEqual({
         uuid: condominio.morador.uuid,
         nome: condominio.morador.nome,

@@ -10,10 +10,10 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { KNEX_CONNECTION } from '../src/database/database.constants';
+import { garantirSuperE2E } from './utils/e2e-usuarios';
 
 const BASE_URL = '/imagens';
 const ENCOMENDAS_URL = '/encomendas';
-const SEEDED_SUPER_EMAIL = 'admin@cfrecantoverde.com.br';
 const SEEDED_ADMIN_EMAIL = 'admin@cfrecantoverde.com.br';
 const SEEDED_PORTARIA_EMAIL = 'portaria@cfrecantoverde.com.br';
 const SEEDED_MORADOR_EMAIL = 'pedro@cfrecantoverde.com.br';
@@ -92,10 +92,9 @@ describe('ImagensModule (e2e)', () => {
 
     const [superUsuario, adminUsuario, portariaUsuario, moradorUsuario] =
       await Promise.all([
-        knex('usuarios')
-          .where({ email: SEEDED_SUPER_EMAIL })
-          .whereNull('deleted_at')
-          .first('uuid', 'nome', 'email', 'perfil'),
+        // `super` real (perfil no banco): desde o #222 (card #259) o perfil
+        // efetivo é o do banco, e o admin do seed com token `super` vale como admin.
+        garantirSuperE2E(knex),
         knex('usuarios')
           .where({ email: SEEDED_ADMIN_EMAIL })
           .whereNull('deleted_at')
@@ -133,9 +132,9 @@ describe('ImagensModule (e2e)', () => {
       );
 
     superToken = buildToken(
-      superUsuario.uuid as string,
-      superUsuario.nome as string,
-      superUsuario.email as string,
+      superUsuario.uuid,
+      superUsuario.nome,
+      superUsuario.email,
       'super',
     );
     adminToken = buildToken(

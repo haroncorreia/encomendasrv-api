@@ -31,13 +31,24 @@ import type { CondominioResposta } from '../condominios/condominios.service';
 import { Condominio } from '../condominios/interfaces/condominio.interface';
 import { Unidade } from '../unidades/interfaces/unidade.interface';
 import { CreateUsuarioDto } from './dto/create-usuario.dto';
+import { MENSAGEM_MORADOR_SEM_UNIDADE } from './dto/create-funcionario.dto';
 import { Perfil } from './enums/perfil.enum';
 import { UpdateUsuarioDto } from './dto/update-usuario.dto';
 import { Usuario } from './interfaces/usuario.interface';
+import {
+  expiracaoDaSenhaProvisoria,
+  gerarSenhaProvisoria,
+} from './senha-provisoria';
 
 const TABLE = 'usuarios';
 const BCRYPT_ROUNDS = 12;
 
+/**
+ * Usuário sem as credenciais nem o controle da senha provisória (card #259):
+ * as colunas `deve_trocar_senha` e `senha_provisoria_expira_em` não saem em
+ * nenhuma resposta, para o formato dos usuários não mudar para os clientes
+ * legados.
+ */
 type UsuarioSemCredenciais = Omit<
   Usuario,
   | 'senha'
@@ -47,6 +58,8 @@ type UsuarioSemCredenciais = Omit<
   | 'reset_password_exp'
   | 'refresh_token_hash'
   | 'refresh_token_exp'
+  | 'deve_trocar_senha'
+  | 'senha_provisoria_expira_em'
 >;
 
 type UsuarioComCondominio = UsuarioSemCredenciais & {
@@ -68,11 +81,25 @@ type UsuarioResposta = Omit<
   aprovado_por: UsuarioSemCredenciais | AprovadorResumo | null;
 };
 
-/** Dados de um usuário novo, do auto-cadastro ou do cadastro administrativo. */
-type DadosNovoUsuario = Omit<CreateUsuarioDto, 'unidade'> & {
+/**
+ * Dados de um usuário novo, do auto-cadastro ou do cadastro administrativo. A
+ * `senha` falta só no morador do cadastro administrativo, que recebe uma
+ * provisória gerada pela API (card #259).
+ */
+type DadosNovoUsuario = Omit<CreateUsuarioDto, 'unidade' | 'senha'> & {
+  senha?: string;
   unidade?: string;
   perfil?: Perfil;
   uuid_condominio?: string;
+};
+
+/**
+ * Usuário criado, como `create` o devolve: com a `senha_provisoria` em claro
+ * só quando a API a gerou (morador do cadastro administrativo, card #259).
+ * Ela não é guardada: esta é a única vez em que sai.
+ */
+export type UsuarioCriado = UsuarioSemCredenciais & {
+  senha_provisoria?: string;
 };
 
 /** Condomínio e unidade gravados para um usuário novo. */
@@ -95,11 +122,18 @@ const mensagemUnidadeAmbigua = (codigo: string) =>
 
 /**
  * O que a sessão (`JwtStrategy`) precisa a cada requisição: o usuário e a
- * situação do condomínio dele, lidos numa consulta só.
+ * situação do condomínio dele, lidos numa consulta só. O `perfil` é o perfil
+ * efetivo da requisição (#222), e as colunas da senha provisória decidem a
+ * troca obrigatória (card #259).
  */
 export type UsuarioDaSessao = Pick<
   Usuario,
-  'uuid' | 'perfil' | 'uuid_condominio' | 'aproved_at'
+  | 'uuid'
+  | 'perfil'
+  | 'uuid_condominio'
+  | 'aproved_at'
+  | 'deve_trocar_senha'
+  | 'senha_provisoria_expira_em'
 > &
   UsuarioComSituacaoCondominio;
 
@@ -122,6 +156,27 @@ const MENSAGENS_CRIACAO_USUARIO = {
 
 const MENSAGEM_ACESSO_USUARIO =
   'Seu perfil não possui permissão para acessar este usuário.';
+
+/**
+ * Colunas zeradas quando a senha muda (card #259): a senha nova, escolhida
+ * pelo próprio usuário, encerra a provisória.
+ */
+const SEM_SENHA_PROVISORIA = {
+  deve_trocar_senha: false,
+  senha_provisoria_expira_em: null,
+} as const satisfies Partial<Usuario>;
+
+/** 403 da nova senha provisória para quem não é morador (card #259). */
+const MENSAGEM_SENHA_PROVISORIA_SO_MORADOR =
+  'A senha provisória só pode ser gerada para moradores.';
+
+/**
+ * 400 do `update-password` com a nova senha igual à atual (revisão do card
+ * #259). É o mesmo texto que os apps 1.1.0 a 1.4.4 já mostram ao recusar isso
+ * no cliente.
+ */
+export const MENSAGEM_NOVA_SENHA_IGUAL_A_ATUAL =
+  'A nova senha não pode ser igual à senha atual.';
 
 @Injectable()
 export class UsuariosService {
@@ -290,6 +345,8 @@ export class UsuariosService {
       reset_password_exp: _____,
       refresh_token_hash: ______,
       refresh_token_exp: _______,
+      deve_trocar_senha: ________,
+      senha_provisoria_expira_em: _________,
       ...rest
     } = usuario;
     return rest;
@@ -378,11 +435,24 @@ export class UsuariosService {
     }));
   }
 
-  async findAll(user: JwtPayload): Promise<UsuarioResposta[]> {
+  /**
+   * Usuários no escopo de quem chama. O `uuidCondominio` filtra só para o
+   * `super`, o único de escopo global (spec `administradores-por-condominio`,
+   * card #259): para os demais o escopo já é o próprio condomínio, e o filtro
+   * não o amplia nem o troca. Sem ele, a lista é a de antes.
+   */
+  async findAll(
+    user: JwtPayload,
+    uuidCondominio?: string,
+  ): Promise<UsuarioResposta[]> {
     const escopo = await this.resolverEscopoCondominio(user);
-    const usuarios = await this.aplicarEscopoCondominio(this.query, escopo)
-      .select('*')
-      .orderBy('created_at', 'desc');
+    const consulta = this.aplicarEscopoCondominio(this.query, escopo);
+
+    if (escopo === null && uuidCondominio) {
+      consulta.where('uuid_condominio', uuidCondominio);
+    }
+
+    const usuarios = await consulta.select('*').orderBy('created_at', 'desc');
     return this.paraResposta(await this.enrichWithRelations(usuarios), user);
   }
 
@@ -520,7 +590,7 @@ export class UsuariosService {
     trx: Knex.Transaction | undefined,
     aprovadoPorUuid: string | undefined,
     ator: JwtPayload,
-  ): Promise<UsuarioSemCredenciais> {
+  ): Promise<UsuarioCriado> {
     const usuario = await this.inserirUsuario(
       dto,
       criadoPor,
@@ -550,8 +620,32 @@ export class UsuariosService {
     trx?: Knex.Transaction,
     aprovadoPorUuid?: string,
     ator?: JwtPayload,
-  ): Promise<UsuarioSemCredenciais> {
+  ): Promise<UsuarioCriado> {
     const qb = trx ?? this.knex;
+
+    // Auto-cadastro público (origem 'SignUp') nunca pode definir o próprio
+    // perfil: é sempre 'morador'. Somente o caminho administrativo pode
+    // informar perfil elevado (via CreateFuncionarioDto).
+    const isSignUp = criadoPor === 'SignUp';
+    const perfil = isSignUp ? Perfil.MORADOR : (dto.perfil ?? Perfil.MORADOR);
+
+    // Morador do cadastro administrativo (card #259): nasce aprovado, numa
+    // unidade, com uma senha provisória gerada aqui. O auto-cadastro continua
+    // pendente e com a senha digitada.
+    const moradorAdministrativo = !!ator && perfil === Perfil.MORADOR;
+
+    if (moradorAdministrativo && !dto.unidade?.trim()) {
+      throw new BadRequestException(MENSAGEM_MORADOR_SEM_UNIDADE);
+    }
+
+    const senhaProvisoria = moradorAdministrativo
+      ? gerarSenhaProvisoria()
+      : undefined;
+    const senha = senhaProvisoria ?? dto.senha;
+
+    if (!senha) {
+      throw new BadRequestException('A senha é obrigatória.');
+    }
 
     const existe = await qb<Usuario>(TABLE).where({ email: dto.email }).first();
 
@@ -590,14 +684,9 @@ export class UsuariosService {
       ? await this.resolverVinculoCadastroAdministrativo(dto, ator, trx)
       : await this.resolverVinculoPelaUnidade(dto.unidade, qb);
 
-    const senhaHash = await bcrypt.hash(dto.senha, BCRYPT_ROUNDS);
+    const senhaHash = await bcrypt.hash(senha, BCRYPT_ROUNDS);
 
-    // Auto-cadastro público (origem 'SignUp') nunca pode definir o próprio
-    // perfil: é sempre 'morador'. Somente o caminho administrativo pode
-    // informar perfil elevado (via CreateFuncionarioDto).
-    const isSignUp = criadoPor === 'SignUp';
-    const perfil = isSignUp ? Perfil.MORADOR : (dto.perfil ?? Perfil.MORADOR);
-    const isAutoAprovado = perfil !== Perfil.MORADOR;
+    const isAutoAprovado = perfil !== Perfil.MORADOR || moradorAdministrativo;
 
     const uuid = randomUUID();
     await qb(TABLE).insert({
@@ -610,6 +699,10 @@ export class UsuariosService {
       email: dto.email,
       celular: dto.celular,
       senha: senhaHash,
+      deve_trocar_senha: senhaProvisoria !== undefined,
+      senha_provisoria_expira_em: senhaProvisoria
+        ? expiracaoDaSenhaProvisoria()
+        : null,
       perfil,
       aproved_at: isAutoAprovado ? new Date() : null,
       aproved_by_uuid_usuario: isAutoAprovado
@@ -629,7 +722,11 @@ export class UsuariosService {
       throw new NotFoundException(`Usuário com uuid ${uuid} não encontrado.`);
     }
 
-    return this.omitSenha(usuario);
+    // A chave só existe quando a API gerou a senha: a resposta do funcionário
+    // e a do auto-cadastro continuam com os campos de antes.
+    return senhaProvisoria
+      ? { ...this.omitSenha(usuario), senha_provisoria: senhaProvisoria }
+      : this.omitSenha(usuario);
   }
 
   /**
@@ -873,6 +970,8 @@ export class UsuariosService {
 
     if (dto.senha) {
       payload.senha = await bcrypt.hash(dto.senha, BCRYPT_ROUNDS);
+      // Trocar a senha por aqui também encerra a provisória (card #259).
+      Object.assign(payload, SEM_SENHA_PROVISORIA);
     }
 
     const qb = trx ?? this.knex;
@@ -1214,6 +1313,39 @@ export class UsuariosService {
     );
   }
 
+  /**
+   * Nova senha provisória para um morador (spec
+   * `cadastro-moradores-pelo-admin`, card #259): o admin, no próprio
+   * condomínio (403 fora dele, com a guarda das escritas), e o `super`. O alvo
+   * tem de ser morador (403 para os outros perfis). A senha anterior deixa de
+   * valer, a nova vale 7 dias e marca a troca obrigatória. Ela é devolvida só
+   * aqui: o banco guarda o hash, e quem audita registra apenas o fato.
+   */
+  async gerarNovaSenhaProvisoria(
+    uuid: string,
+    ator: JwtPayload,
+    trx?: Knex.Transaction,
+  ): Promise<{ senha_provisoria: string }> {
+    const { alvo } = await this.alvoDaEscritaNoEscopo(uuid, ator, trx);
+
+    if (alvo.perfil !== Perfil.MORADOR) {
+      throw new ForbiddenException(MENSAGEM_SENHA_PROVISORIA_SO_MORADOR);
+    }
+
+    const senhaProvisoria = gerarSenhaProvisoria();
+    await (trx ?? this.knex)<Usuario>(TABLE)
+      .where({ uuid })
+      .update({
+        senha: await bcrypt.hash(senhaProvisoria, BCRYPT_ROUNDS),
+        deve_trocar_senha: true,
+        senha_provisoria_expira_em: expiracaoDaSenhaProvisoria(),
+        updated_at: new Date(),
+        updated_by: ator.email,
+      });
+
+    return { senha_provisoria: senhaProvisoria };
+  }
+
   /** Persiste o código de ativação e sua expiração no banco. */
   async saveCodigoAtivacao(
     uuid: string,
@@ -1272,6 +1404,8 @@ export class UsuariosService {
       'u.perfil',
       'u.uuid_condominio',
       'u.aproved_at',
+      'u.deve_trocar_senha',
+      'u.senha_provisoria_expira_em',
       'c.status as condominio_status',
       'c.deleted_at as condominio_deleted_at',
     ];
@@ -1324,13 +1458,19 @@ export class UsuariosService {
       .first();
   }
 
-  /** Atualiza o hash da senha diretamente (uso pós-reset). */
+  /**
+   * Atualiza o hash da senha diretamente (`update-password` e
+   * `confirm-reset-password`). A senha nova encerra a provisória (card #259).
+   */
   async updateSenha(uuid: string, senhaHash: string): Promise<void> {
-    await this.knex<Usuario>(TABLE).where({ uuid }).update({
-      senha: senhaHash,
-      updated_at: new Date(),
-      updated_by: 'password-update',
-    });
+    await this.knex<Usuario>(TABLE)
+      .where({ uuid })
+      .update({
+        senha: senhaHash,
+        ...SEM_SENHA_PROVISORIA,
+        updated_at: new Date(),
+        updated_by: 'password-update',
+      });
   }
 
   async updatePassword(
@@ -1338,6 +1478,13 @@ export class UsuariosService {
     senhaAtual: string,
     novaSenha: string,
   ): Promise<{ message: string }> {
+    // "Trocar" pela mesma senha zeraria a troca obrigatória e tornaria
+    // definitiva a provisória que o admin conhece (revisão do card #259). Os
+    // apps já recusam no cliente; aqui é para o cliente adulterado.
+    if (novaSenha === senhaAtual) {
+      throw new BadRequestException(MENSAGEM_NOVA_SENHA_IGUAL_A_ATUAL);
+    }
+
     const usuario = await this.findByIdInterno(userId);
     if (!usuario) throw new NotFoundException('Usuário não encontrado.');
 

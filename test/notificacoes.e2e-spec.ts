@@ -9,11 +9,14 @@ import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { KNEX_CONNECTION } from '../src/database/database.constants';
 import { NotificacoesService } from '../src/notificacoes/notificacoes.service';
+import { garantirSuperE2E, SUPER_E2E } from './utils/e2e-usuarios';
 
 const BASE_URL = '/notificacoes';
 const ENCOMENDAS_BASE = '/encomendas';
 
-const SEEDED_SUPER_EMAIL = 'admin@cfrecantoverde.com.br';
+// `super` real (perfil no banco): desde o #222 (card #259) o perfil efetivo
+// é o do banco, e o token `super` do admin do seed valeria como `admin`.
+const SUPER_EMAIL = SUPER_E2E.email;
 const SEEDED_ADMIN_EMAIL = 'admin@cfrecantoverde.com.br';
 const SEEDED_PORTARIA_EMAIL = 'portaria@cfrecantoverde.com.br';
 const SEEDED_MORADOR_EMAIL = 'pedro@cfrecantoverde.com.br';
@@ -60,10 +63,7 @@ describe('NotificacoesModule (e2e)', () => {
 
     const [superUser, adminUser, portariaUser, moradorUser] = await Promise.all(
       [
-        knex('usuarios')
-          .where({ email: SEEDED_SUPER_EMAIL })
-          .whereNull('deleted_at')
-          .first('uuid', 'nome', 'email', 'perfil'),
+        garantirSuperE2E(knex),
         knex('usuarios')
           .where({ email: SEEDED_ADMIN_EMAIL })
           .whereNull('deleted_at')
@@ -84,7 +84,7 @@ describe('NotificacoesModule (e2e)', () => {
     expect(portariaUser).toBeTruthy();
     expect(moradorUser).toBeTruthy();
 
-    UUID_SUPER = superUser.uuid as string;
+    UUID_SUPER = superUser.uuid;
     UUID_ADMIN = adminUser.uuid as string;
     UUID_PORTARIA = portariaUser.uuid as string;
     UUID_MORADOR = moradorUser.uuid as string;
@@ -105,8 +105,8 @@ describe('NotificacoesModule (e2e)', () => {
 
     superToken = buildToken(
       UUID_SUPER,
-      superUser.nome as string,
-      superUser.email as string,
+      superUser.nome,
+      superUser.email,
       'super',
     );
     adminToken = buildToken(
@@ -785,7 +785,7 @@ describe('NotificacoesModule (e2e)', () => {
       .first('deleted_at', 'deleted_by');
 
     expect(deleted?.deleted_at).toBeTruthy();
-    expect(deleted?.deleted_by).toBe('admin@cfrecantoverde.com.br');
+    expect(deleted?.deleted_by).toBe(SUPER_EMAIL);
   });
 
   it('Rotas GET devem respeitar regra de visibilidade por perfil em registros vinculados ao uuid_usuario', async () => {

@@ -16,10 +16,10 @@ import {
   tokenDoUsuarioFixture,
   UsuarioFixture,
 } from './utils/e2e-dois-condominios';
+import { garantirSuperE2E } from './utils/e2e-usuarios';
 
 const BASE_URL = '/encomendas';
 
-const SEEDED_SUPER_EMAIL = 'admin@cfrecantoverde.com.br';
 const SEEDED_ADMIN_EMAIL = 'admin@cfrecantoverde.com.br';
 const SEEDED_PORTARIA_EMAIL = 'portaria@cfrecantoverde.com.br';
 const SEEDED_MORADOR_EMAIL = 'pedro@cfrecantoverde.com.br';
@@ -99,10 +99,9 @@ describe('Encomendas QRCode (e2e)', () => {
       moradorUsuario,
       morador2Usuario,
     ] = await Promise.all([
-      knex('usuarios')
-        .where({ email: SEEDED_SUPER_EMAIL })
-        .whereNull('deleted_at')
-        .first('uuid', 'nome', 'email', 'perfil', 'uuid_condominio'),
+      // `super` real (perfil no banco): desde o #222 (card #259) o perfil
+      // efetivo é o do banco, e o admin do seed com token `super` vale como admin.
+      garantirSuperE2E(knex),
       knex('usuarios')
         .where({ email: SEEDED_ADMIN_EMAIL })
         .whereNull('deleted_at')
@@ -148,9 +147,9 @@ describe('Encomendas QRCode (e2e)', () => {
       );
 
     superToken = buildToken(
-      superUsuario.uuid as string,
-      superUsuario.nome as string,
-      superUsuario.email as string,
+      superUsuario.uuid,
+      superUsuario.nome,
+      superUsuario.email,
       'super',
     );
     adminToken = buildToken(

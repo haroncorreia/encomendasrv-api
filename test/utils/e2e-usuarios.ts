@@ -1,6 +1,8 @@
+import { randomUUID } from 'crypto';
 import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import * as bcrypt from 'bcrypt';
 import { Knex } from 'knex';
 import request from 'supertest';
 import { App } from 'supertest/types';
@@ -19,8 +21,80 @@ import { App } from 'supertest/types';
 export type PerfilE2E = 'super' | 'admin' | 'portaria' | 'morador';
 export type PerfilPrivilegiado = Exclude<PerfilE2E, 'morador'>;
 
-/** E-mail do usuário semente usado para forjar o token super de bootstrap. */
+/** E-mail do usuário semente (perfil `admin` no banco). */
 export const SEEDED_SUPER_EMAIL = 'admin@cfrecantoverde.com.br';
+
+/**
+ * `super` de verdade dos e2e: perfil `super` no banco, sem condomínio, como o
+ * dono da plataforma. O seed não tem `super`. Desde o #222 (card #259) o
+ * perfil efetivo da requisição é o do banco, então um token `super` forjado
+ * para o admin do seed passou a valer como `admin`.
+ */
+export const SUPER_E2E = {
+  nome: 'Super Plataforma E2E',
+  email: 'super.e2e@cfrecantoverde.com.br',
+  senha: 'Senha@123',
+  cpf_cnpj: '99999999922',
+  celular: '68999999922',
+} as const;
+
+export interface UsuarioDoBanco {
+  uuid: string;
+  nome: string;
+  email: string;
+}
+
+/**
+ * Devolve o `super` real dos e2e, criando-o na primeira chamada da execução
+ * (o `globalSetup` recria o banco de teste a cada execução). Idempotente: as
+ * chamadas seguintes reaproveitam a mesma linha.
+ */
+export async function garantirSuperE2E(
+  knexInstance: Knex,
+): Promise<UsuarioDoBanco> {
+  const existente = await knexInstance('usuarios')
+    .where({ email: SUPER_E2E.email })
+    .first<UsuarioDoBanco | undefined>('uuid', 'nome', 'email');
+  if (existente) {
+    return existente;
+  }
+
+  const agora = new Date();
+  const uuid = randomUUID();
+  await knexInstance('usuarios').insert({
+    uuid,
+    uuid_condominio: null,
+    uuid_unidade: null,
+    nome: SUPER_E2E.nome,
+    cpf_cnpj: SUPER_E2E.cpf_cnpj,
+    email: SUPER_E2E.email,
+    celular: SUPER_E2E.celular,
+    senha: await bcrypt.hash(SUPER_E2E.senha, 4),
+    perfil: 'super',
+    aproved_at: agora,
+    activated_at: agora,
+    created_by: 'e2e-super',
+    updated_by: 'e2e-super',
+  });
+
+  return { uuid, nome: SUPER_E2E.nome, email: SUPER_E2E.email };
+}
+
+/** Access token do `super` real dos e2e (`garantirSuperE2E`). */
+export async function obterTokenSuperE2E(
+  knexInstance: Knex,
+  jwtService: JwtService,
+  configService: ConfigService,
+): Promise<string> {
+  const superE2E = await garantirSuperE2E(knexInstance);
+
+  return assinarAccessToken(jwtService, configService, {
+    sub: superE2E.uuid,
+    nome: superE2E.nome,
+    email: superE2E.email,
+    perfil: 'super',
+  });
+}
 
 export interface UsuarioPrivilegiadoPayload {
   nome: string;
@@ -61,32 +135,17 @@ export function assinarAccessToken(
 }
 
 /**
- * Localiza o usuário semente e forja um token com perfil `super` a partir do
- * seu uuid (real, para satisfazer a FK de `aproved_by_uuid_usuario`). É o token
- * de bootstrap usado para criar os demais usuários via `POST /usuarios`.
+ * Token `super` de bootstrap, usado para criar os demais usuários via `POST
+ * /usuarios`. Era forjado para o admin do seed; desde o #222 (card #259) o
+ * perfil efetivo é o do banco, e o token é o do `super` real dos e2e
+ * (`garantirSuperE2E`), com uuid real para a FK de `aproved_by_uuid_usuario`.
  */
 export async function obterTokenSuperSemente(
   knexInstance: Knex,
   jwtService: JwtService,
   configService: ConfigService,
 ): Promise<string> {
-  const semente = await knexInstance('usuarios')
-    .where({ email: SEEDED_SUPER_EMAIL })
-    .whereNull('deleted_at')
-    .first('uuid', 'nome', 'email');
-
-  if (!semente) {
-    throw new Error(
-      `Usuário semente ${SEEDED_SUPER_EMAIL} não encontrado no banco de teste.`,
-    );
-  }
-
-  return assinarAccessToken(jwtService, configService, {
-    sub: semente.uuid as string,
-    nome: (semente.nome as string) ?? 'Super Semente',
-    email: semente.email as string,
-    perfil: 'super',
-  });
+  return obterTokenSuperE2E(knexInstance, jwtService, configService);
 }
 
 /**

@@ -3,6 +3,7 @@ import {
   BadRequestException,
   ConflictException,
   GoneException,
+  HttpStatus,
   Inject,
   Injectable,
   Logger,
@@ -38,6 +39,61 @@ export interface AuthTokens {
 
 export interface AuthResponse extends AuthTokens {
   usuario: Pick<Usuario, 'uuid' | 'nome' | 'email' | 'perfil'>;
+  /**
+   * Verdadeiro enquanto a senha do usuário for provisória (card #259): o app
+   * novo leva à troca obrigatória. Os apps antigos ignoram o campo.
+   */
+  trocar_senha: boolean;
+}
+
+/**
+ * Resposta do `GET /authenticate/validate-token`: as chaves de sempre, tiradas
+ * do token, e `trocar_senha`, lida do banco (revisão do card #259). Os apps
+ * antigos só leem `valid`.
+ */
+export interface ValidacaoDeToken {
+  valid: true;
+  usuario: Pick<Usuario, 'uuid' | 'nome' | 'email' | 'perfil'>;
+  trocar_senha: boolean;
+}
+
+/** 401 do sign-in com a senha provisória vencida (card #259). */
+export const MENSAGEM_SENHA_PROVISORIA_EXPIRADA =
+  "Sua senha provisória expirou. Use 'Esqueci minha senha' ou peça uma nova ao administrador.";
+
+export const CODIGO_SENHA_PROVISORIA_EXPIRADA = 'SENHA_PROVISORIA_EXPIRADA';
+
+/**
+ * 401 do sign-in com a senha provisória vencida: o corpo padrão do Nest
+ * (`statusCode`, `error`, `message`) mais `codigo`, no padrão do
+ * `CondominioInativoException` (revisão do card #259). A `message` é a de
+ * antes, que os apps já exibem; o `codigo` é aditivo.
+ */
+export class SenhaProvisoriaExpiradaException extends UnauthorizedException {
+  constructor() {
+    super({
+      statusCode: HttpStatus.UNAUTHORIZED,
+      error: 'Unauthorized',
+      message: MENSAGEM_SENHA_PROVISORIA_EXPIRADA,
+      codigo: CODIGO_SENHA_PROVISORIA_EXPIRADA,
+    });
+  }
+}
+
+/**
+ * Senha provisória vencida (card #259): só conta com a troca pendente. O
+ * MariaDB devolve o boolean como 0/1.
+ */
+function senhaProvisoriaVencida(
+  usuario: Pick<Usuario, 'deve_trocar_senha' | 'senha_provisoria_expira_em'>,
+  agora = new Date(),
+): boolean {
+  return (
+    Boolean(usuario.deve_trocar_senha) &&
+    usuario.senha_provisoria_expira_em !== null &&
+    usuario.senha_provisoria_expira_em !== undefined &&
+    new Date(usuario.senha_provisoria_expira_em).getTime() <= agora.getTime()
+  );
 }
 
 /**
@@ -161,13 +217,17 @@ export class AuthService {
   }
 
   private buildAuthResponse(
-    usuario: Pick<Usuario, 'uuid' | 'nome' | 'email' | 'perfil'>,
+    usuario: Pick<
+      Usuario,
+      'uuid' | 'nome' | 'email' | 'perfil' | 'deve_trocar_senha'
+    >,
   ): AuthResponse {
     const payload = this.buildPayload(usuario);
     const { uuid, nome, email, perfil } = usuario;
     const response: AuthResponse = {
       access_token: this.gerarAccessToken(payload),
       usuario: { uuid, nome, email, perfil },
+      trocar_senha: Boolean(usuario.deve_trocar_senha),
     };
 
     if (perfil !== Perfil.PORTARIA) {
@@ -248,6 +308,17 @@ export class AuthService {
         description: 'Tentativa de login com senha incorreta.',
       });
       throw new UnauthorizedException('Credenciais inválidas.');
+    }
+
+    // Depois da senha, para a senha errada nunca revelar que existe uma
+    // provisória vencida (card #259). Vale para qualquer versão do app.
+    if (senhaProvisoriaVencida(usuario)) {
+      await this.auditoriaService.registrar({
+        ctx,
+        user_mail: usuario.email,
+        description: 'Tentativa de login com senha provisória expirada.',
+      });
+      throw new SenhaProvisoriaExpiradaException();
     }
 
     if (!usuario.aproved_at) {
@@ -342,6 +413,26 @@ export class AuthService {
 
   validatePayload(payload: JwtPayload): JwtPayload {
     return payload;
+  }
+
+  /**
+   * `GET /authenticate/validate-token`. `trocar_senha` vem do banco, e não do
+   * token, para o app limpar a marca local quando a senha foi trocada em outro
+   * aparelho ou pelo "Esqueci minha senha" (revisão do card #259).
+   */
+  async validateToken(user: JwtPayload): Promise<ValidacaoDeToken> {
+    const usuario = await this.usuariosService.findParaSessao(user.sub);
+
+    return {
+      valid: true,
+      usuario: {
+        uuid: user.sub,
+        nome: user.nome,
+        email: user.email,
+        perfil: user.perfil,
+      },
+      trocar_senha: Boolean(usuario?.deve_trocar_senha),
+    };
   }
 
   // ---------------------------------------------------------------------------

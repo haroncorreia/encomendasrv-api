@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Delete,
   Get,
@@ -7,6 +8,7 @@ import {
   Inject,
   Param,
   Patch,
+  Post,
   Query,
   UsePipes,
   ValidationPipe,
@@ -21,6 +23,7 @@ import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { ParseUUIDPtPipe } from '../common/pipes/parse-uuid-pt.pipe';
 import { KNEX_CONNECTION } from '../database/database.constants';
 import { Perfil } from '../usuarios/enums/perfil.enum';
+import { CreateUnidadeDto } from './dto/create-unidade.dto';
 import { FilterUnidadesDto } from './dto/filter-unidades.dto';
 import { PaginationUnidadesDto } from './dto/pagination-unidades.dto';
 import { UnidadesService } from './unidades.service';
@@ -56,6 +59,33 @@ export class UnidadesController {
     @CurrentUser() user: JwtPayload,
   ) {
     return this.unidadesService.findByFilters(filters, user);
+  }
+
+  /**
+   * Cria uma unidade, uma por vez (spec `cadastro-unidades`, card #259): o
+   * admin no próprio condomínio, o `super` no informado. 409 para código que
+   * já existe no condomínio, inclusive excluído.
+   */
+  @Post()
+  @Roles(Perfil.SUPER, Perfil.ADMIN)
+  @HttpCode(HttpStatus.CREATED)
+  create(
+    @Body() dto: CreateUnidadeDto,
+    @CurrentUser() user: JwtPayload,
+    @AuditoriaCtx() ctx: AuditoriaContext,
+  ) {
+    return this.knex.transaction(async (trx) => {
+      const unidade = await this.unidadesService.create(dto, user, trx);
+      await this.auditoriaService.registrarEmTrx(
+        {
+          ctx,
+          user_mail: user.email,
+          description: `Unidade '${unidade.unidade}' criada. (uuid: ${unidade.uuid})`,
+        },
+        trx,
+      );
+      return unidade;
+    });
   }
 
   @Get(':id')

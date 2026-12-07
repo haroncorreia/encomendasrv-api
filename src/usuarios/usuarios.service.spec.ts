@@ -1,4 +1,9 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
 import { Knex } from 'knex';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { privacidadeSemMascara } from '../../test/utils/privacidade-sem-mascara';
@@ -806,6 +811,152 @@ describe('UsuariosService.create: condomínio do cadastro administrativo', () =>
       });
     });
   });
+  describe('morador pelo cadastro administrativo (card #259)', () => {
+    /** Mesma política do `update-password` e do `CreateFuncionarioDto`. */
+    const POLITICA_DE_SENHA =
+      /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).{8,}$/;
+    const SETE_DIAS_MS = 7 * 24 * 60 * 60 * 1000;
+
+    /** Corpo do morador: sem senha (a API gera) e com a unidade. */
+    const corpoDoMorador = (
+      extra: { unidade?: string; uuid_condominio?: string } = {},
+    ) => {
+      const { senha: _senha, ...semSenha } = dto({
+        perfil: Perfil.MORADOR,
+        unidade: 'A101',
+        ...extra,
+      });
+      return semSenha;
+    };
+
+    const criarMorador = (
+      quem: JwtPayload,
+      extra: Parameters<typeof corpoDoMorador>[0] = {},
+    ) =>
+      service.create(
+        corpoDoMorador(extra),
+        quem.email,
+        trx as unknown as Knex.Transaction,
+        quem.sub,
+        quem,
+      );
+
+    beforeEach(() => {
+      (bcrypt.hash as jest.Mock).mockClear();
+    });
+
+    it('Admin cria morador: nasce aprovado pelo admin, na unidade do condomínio dele, com senha provisória de 7 dias devolvida uma vez', async () => {
+      montar([condominio(CONDOMINIO_A), condominio(CONDOMINIO_B)]);
+      const antes = Date.now();
+
+      const criado = await criarMorador(adminA);
+
+      const depois = Date.now();
+      const linha = inserido();
+      expect(linha).toMatchObject({
+        perfil: Perfil.MORADOR,
+        uuid_condominio: CONDOMINIO_A,
+        uuid_unidade: 'unidade-a',
+        aproved_by_uuid_usuario: adminA.sub,
+        senha: 'hash-teste',
+        deve_trocar_senha: true,
+        created_by: adminA.email,
+      });
+      expect(linha?.aproved_at).toBeInstanceOf(Date);
+      const expiraEm = (linha?.senha_provisoria_expira_em as Date).getTime();
+      expect(expiraEm).toBeGreaterThanOrEqual(antes + SETE_DIAS_MS);
+      expect(expiraEm).toBeLessThanOrEqual(depois + SETE_DIAS_MS);
+
+      // Só o hash da provisória é gravado; ela sai na resposta uma vez.
+      expect(criado.senha_provisoria).toHaveLength(10);
+      expect(criado.senha_provisoria).toMatch(POLITICA_DE_SENHA);
+      expect(bcrypt.hash).toHaveBeenCalledTimes(1);
+      expect(bcrypt.hash).toHaveBeenCalledWith(criado.senha_provisoria, 12);
+      expect(criado).not.toHaveProperty('senha');
+      expect(criado).not.toHaveProperty('deve_trocar_senha');
+      expect(criado).not.toHaveProperty('senha_provisoria_expira_em');
+    });
+
+    it('Super cria morador no condomínio informado, aprovado pelo super', async () => {
+      montar([condominio(CONDOMINIO_A), condominio(CONDOMINIO_B)]);
+
+      const criado = await criarMorador(superAtor, {
+        uuid_condominio: CONDOMINIO_B,
+        unidade: 'B101',
+      });
+
+      expect(inserido()).toMatchObject({
+        perfil: Perfil.MORADOR,
+        uuid_condominio: CONDOMINIO_B,
+        uuid_unidade: 'unidade-b',
+        aproved_by_uuid_usuario: superAtor.sub,
+        deve_trocar_senha: true,
+      });
+      expect(criado.senha_provisoria).toMatch(POLITICA_DE_SENHA);
+    });
+
+    it('Unidade de outro condomínio: 400 de unidade inexistente e nada é criado', async () => {
+      montar([condominio(CONDOMINIO_A), condominio(CONDOMINIO_B)]);
+
+      const erro = await erroDe(criarMorador(adminA, { unidade: 'B101' }));
+
+      expect(erro).toBeInstanceOf(BadRequestException);
+      expect(erro.message).toBe("Unidade 'B101' não encontrada.");
+      expect(inserido()).toBeUndefined();
+    });
+
+    it('morador sem unidade: 400 e nada é criado (a regra também vale fora do DTO)', async () => {
+      montar([condominio(CONDOMINIO_A), condominio(CONDOMINIO_B)]);
+      const { unidade: _unidade, ...semUnidade } = corpoDoMorador();
+
+      const erro = await erroDe(
+        service.create(
+          semUnidade,
+          adminA.email,
+          trx as unknown as Knex.Transaction,
+          adminA.sub,
+          adminA,
+        ),
+      );
+
+      expect(erro).toBeInstanceOf(BadRequestException);
+      expect(erro.message).toBe('A unidade é obrigatória para o morador.');
+      expect(inserido()).toBeUndefined();
+    });
+
+    it('Clientes atuais continuam criando funcionários: a senha digitada, sem provisória', async () => {
+      montar([condominio(CONDOMINIO_A), condominio(CONDOMINIO_B)]);
+
+      const criado = await criar(adminA);
+
+      expect(bcrypt.hash).toHaveBeenCalledWith('Senha@123', 12);
+      expect(inserido()).toMatchObject({
+        perfil: Perfil.PORTARIA,
+        deve_trocar_senha: false,
+        senha_provisoria_expira_em: null,
+      });
+      expect(criado).not.toHaveProperty('senha_provisoria');
+    });
+
+    it('auto-cadastro não muda: morador pendente, com a senha digitada e sem provisória', async () => {
+      montar([condominio(CONDOMINIO_A), condominio(CONDOMINIO_B)]);
+
+      const criado = await service.createAutoCadastro(
+        dto({ unidade: 'A101' }),
+        trx as unknown as Knex.Transaction,
+      );
+
+      expect(bcrypt.hash).toHaveBeenCalledWith('Senha@123', 12);
+      expect(inserido()).toMatchObject({
+        perfil: Perfil.MORADOR,
+        aproved_at: null,
+        aproved_by_uuid_usuario: null,
+        deve_trocar_senha: false,
+        senha_provisoria_expira_em: null,
+      });
+      expect(criado).not.toHaveProperty('senha_provisoria');
+    });
+  });
 });
 
 /**
@@ -967,7 +1118,7 @@ describe('UsuariosService: guarda de condomínio nas escritas (#163)', () => {
 
   const naTrx = () => trx as unknown as Knex.Transaction;
 
-  /** As seis escritas, sobre um morador do condomínio B. */
+  /** As sete escritas, sobre um morador do condomínio B. */
   const operacoes: [string, (quem: JwtPayload) => Promise<unknown>][] = [
     ['aprovar', (quem) => service.aprovarUsuario('morador-b', quem, naTrx())],
     ['revogar', (quem) => service.revogarUsuario('morador-b', quem, naTrx())],
@@ -989,6 +1140,10 @@ describe('UsuariosService: guarda de condomínio nas escritas (#163)', () => {
     [
       'restaurar',
       (quem) => service.restore('morador-b-excluido', quem, naTrx()),
+    ],
+    [
+      'gerar nova senha provisória (card #259)',
+      (quem) => service.gerarNovaSenhaProvisoria('morador-b', quem, naTrx()),
     ],
   ];
 
@@ -1042,6 +1197,88 @@ describe('UsuariosService: guarda de condomínio nas escritas (#163)', () => {
       expect(gravacoes.some((g) => g.tabela === 'usuarios')).toBe(true);
     },
   );
+
+  /**
+   * Nova senha provisória (spec `cadastro-moradores-pelo-admin`, card #259):
+   * só para morador; a anterior deixa de valer (o hash é trocado) e a nova
+   * vale 7 dias e sai uma vez, na resposta.
+   */
+  describe('gerarNovaSenhaProvisoria (card #259)', () => {
+    const POLITICA_DE_SENHA =
+      /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).{8,}$/;
+    const SETE_DIAS_MS = 7 * 24 * 60 * 60 * 1000;
+
+    beforeEach(() => {
+      (bcrypt.hash as jest.Mock).mockClear();
+    });
+
+    it('Admin gera nova senha provisória: troca o hash, marca a troca obrigatória por 7 dias e devolve a senha uma vez', async () => {
+      const antes = Date.now();
+
+      const resposta = await service.gerarNovaSenhaProvisoria(
+        'morador-b',
+        adminB,
+        naTrx(),
+      );
+
+      const depois = Date.now();
+      expect(Object.keys(resposta)).toEqual(['senha_provisoria']);
+      expect(resposta.senha_provisoria).toHaveLength(10);
+      expect(resposta.senha_provisoria).toMatch(POLITICA_DE_SENHA);
+      expect(bcrypt.hash).toHaveBeenCalledWith(resposta.senha_provisoria, 12);
+
+      expect(gravacoes).toHaveLength(1);
+      const { tabela, dados } = gravacoes[0];
+      expect(tabela).toBe('usuarios');
+      expect(dados).toMatchObject({
+        senha: 'hash-teste',
+        deve_trocar_senha: true,
+        updated_by: adminB.email,
+      });
+      expect(dados.updated_at).toBeInstanceOf(Date);
+      const expiraEm = (dados.senha_provisoria_expira_em as Date).getTime();
+      expect(expiraEm).toBeGreaterThanOrEqual(antes + SETE_DIAS_MS);
+      expect(expiraEm).toBeLessThanOrEqual(depois + SETE_DIAS_MS);
+      // A senha em claro não é gravada em lugar nenhum.
+      expect(JSON.stringify(gravacoes)).not.toContain(
+        resposta.senha_provisoria,
+      );
+    });
+
+    it.each<[string, string, () => JwtPayload]>([
+      ['admin', 'admin-b', () => adminB],
+      ['super', 'super-1', () => superGlobal],
+      ['admin, pelo super', 'admin-b', () => superGlobal],
+    ])(
+      'alvo que não é morador (%s): 403 e nada é gravado',
+      async (_rotulo, alvo, quem) => {
+        expect({
+          recusa: await recusa(
+            service.gerarNovaSenhaProvisoria(alvo, quem(), naTrx()),
+          ),
+          gravacoes,
+        }).toEqual({
+          recusa: 'A senha provisória só pode ser gerada para moradores.',
+          gravacoes: [],
+        });
+      },
+    );
+
+    it.each(['morador-b-excluido', 'nao-existe'])(
+      'alvo excluído ou inexistente (%s): 404 e nada é gravado',
+      async (alvo) => {
+        const erro = await service
+          .gerarNovaSenhaProvisoria(alvo, superGlobal, naTrx())
+          .then(
+            () => undefined,
+            (e: Error) => e,
+          );
+
+        expect(erro).toBeInstanceOf(NotFoundException);
+        expect(gravacoes).toEqual([]);
+      },
+    );
+  });
 
   it('excluir: o próprio usuário se exclui mesmo sem condomínio', async () => {
     await service.remove(adminSemCondominio.sub, adminSemCondominio, naTrx());
@@ -1239,5 +1476,105 @@ describe('UsuariosService: as rotas exigem quem chama (card #239)', () => {
     ];
 
     expect(chamadasSemAtor).toBeInstanceOf(Function);
+  });
+});
+
+/**
+ * Encerramento da senha provisória (spec `cadastro-moradores-pelo-admin`, card
+ * #259, decisão 3 do design): toda troca de senha zera `deve_trocar_senha` e
+ * `senha_provisoria_expira_em`. `updateSenha` é o caminho do `update-password`
+ * e do `confirm-reset-password`.
+ */
+describe('UsuariosService.updateSenha: encerra a senha provisória (card #259)', () => {
+  it('grava o hash novo e zera a troca obrigatória e a expiração', async () => {
+    const where = jest.fn();
+    const update = jest.fn().mockResolvedValue(1);
+    where.mockReturnValue({ update });
+    const knex = jest.fn().mockReturnValue({ where });
+    const service = new UsuariosService(
+      knex as unknown as Knex,
+      {} as AcessoCondominioService,
+      privacidadeSemMascara,
+    );
+
+    await service.updateSenha('uuid-morador', 'hash-novo');
+
+    expect(knex).toHaveBeenCalledWith('usuarios');
+    expect(where).toHaveBeenCalledWith({ uuid: 'uuid-morador' });
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        senha: 'hash-novo',
+        deve_trocar_senha: false,
+        senha_provisoria_expira_em: null,
+      }),
+    );
+  });
+});
+
+/**
+ * Troca de senha pela própria pessoa (`POST /usuarios/update-password`) com a
+ * nova igual à atual (revisão do card #259): sem a recusa, um cliente
+ * adulterado "trocaria" a provisória por ela mesma, zeraria a troca
+ * obrigatória e a expiração, e a senha que o admin conhece ficaria
+ * permanente. Os apps 1.1.0 a 1.4.4 já recusam isso no cliente, com o mesmo
+ * texto.
+ */
+describe('UsuariosService.updatePassword: nova senha igual à atual (card #259)', () => {
+  let knex: jest.Mock;
+  let update: jest.Mock;
+  let service: UsuariosService;
+
+  beforeEach(() => {
+    update = jest.fn().mockResolvedValue(1);
+    const builder = {
+      where: jest.fn(),
+      whereNull: jest.fn(),
+      first: jest.fn().mockResolvedValue({
+        uuid: 'uuid-morador',
+        senha: 'hash-da-provisoria',
+        deve_trocar_senha: 1,
+      }),
+      update,
+    };
+    builder.where.mockReturnValue(builder);
+    builder.whereNull.mockReturnValue(builder);
+    knex = jest.fn().mockReturnValue(builder);
+    service = new UsuariosService(
+      knex as unknown as Knex,
+      {} as AcessoCondominioService,
+      privacidadeSemMascara,
+    );
+    (bcrypt.compare as jest.Mock).mockReset().mockResolvedValue(true);
+    (bcrypt.hash as jest.Mock).mockClear();
+  });
+
+  it('recusa com 400, sem gravar nada, a nova senha igual à atual', async () => {
+    const erro = await service
+      .updatePassword('uuid-morador', 'Provisoria@1', 'Provisoria@1')
+      .then(
+        () => undefined,
+        (e: Error) => e,
+      );
+
+    expect(erro).toBeInstanceOf(BadRequestException);
+    expect(erro?.message).toBe(
+      'A nova senha não pode ser igual à senha atual.',
+    );
+    expect(update).not.toHaveBeenCalled();
+    expect(bcrypt.hash).not.toHaveBeenCalled();
+  });
+
+  it('a nova senha diferente continua trocando a senha e encerrando a provisória', async () => {
+    await expect(
+      service.updatePassword('uuid-morador', 'Provisoria@1', 'Escolhida@2'),
+    ).resolves.toEqual({ message: 'Senha atualizada com sucesso.' });
+
+    expect(bcrypt.hash).toHaveBeenCalledWith('Escolhida@2', 12);
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deve_trocar_senha: false,
+        senha_provisoria_expira_em: null,
+      }),
+    );
   });
 });

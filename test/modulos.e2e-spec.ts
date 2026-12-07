@@ -24,6 +24,7 @@ import {
   tokenDoUsuarioFixture,
   UsuarioFixture,
 } from './utils/e2e-dois-condominios';
+import { SUPER_E2E } from './utils/e2e-usuarios';
 
 /**
  * Rotas de um módulo opcional, SÓ DE TESTE (tarefa 4.5 da change
@@ -236,7 +237,9 @@ describe('ModulosModule (e2e)', () => {
     });
     superToken = tokenDoUsuarioFixture(jwtService, configService, superUsuario);
     outroSuperToken = fx.tokens.super;
-    outroSuperEmail = fx.a.admin.email;
+    // O `super` do token da fixture é o `super` real dos e2e desde o #222
+    // (card #259), e não mais o admin do seed.
+    outroSuperEmail = SUPER_E2E.email;
 
     portariaSemCondominio = await inserirUsuarioFixture(knex, fx, {
       perfil: 'portaria',

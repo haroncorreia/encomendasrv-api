@@ -12,6 +12,10 @@ export interface Usuario {
   senha: string;
   perfil: Perfil;
 
+  // Senha provisória (card #259). O MariaDB devolve o boolean como 0/1.
+  deve_trocar_senha: boolean | number;
+  senha_provisoria_expira_em: Date | null;
+
   // Aprovação de morador
   aproved_at: Date | null;
   aproved_by_uuid_usuario: string | null;

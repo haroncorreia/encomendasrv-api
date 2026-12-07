@@ -12,6 +12,7 @@ import {
   assinarAccessToken,
   criarUsuarioPrivilegiado,
   criarUsuarioPrivilegiadoComToken,
+  obterTokenSuperE2E,
   type UsuarioPrivilegiadoPayload,
 } from './utils/e2e-usuarios';
 
@@ -87,6 +88,18 @@ describe('AuthModule (e2e)', () => {
     emailServiceMock = app.get(EmailService);
   });
 
+  /**
+   * `super` real (perfil `super` no banco): desde o #222 (card #259) o perfil
+   * efetivo é o do banco, e um token `super` forjado para o admin do seed vale
+   * como `admin`.
+   */
+  const getSuperToken = (): Promise<string> =>
+    obterTokenSuperE2E(knex, jwtService, configService);
+
+  /**
+   * Sessão da conta do seed (`admin` no banco), usada pelos testes de ativação
+   * dessa conta. O perfil `super` do token é ignorado desde o #222.
+   */
   const getSeededSuperToken = async (): Promise<string> => {
     const usuario = await knex('usuarios')
       .where({ email: SEEDED_SUPER_EMAIL })
@@ -112,7 +125,7 @@ describe('AuthModule (e2e)', () => {
   // Cria os usuários privilegiados (admin e portaria) pelo caminho
   // administrativo real, já que o auto-cadastro não define mais perfil.
   beforeAll(async () => {
-    const superToken = await getSeededSuperToken();
+    const superToken = await getSuperToken();
     await criarUsuarioPrivilegiado(app, superToken, usuarioBase);
     await criarUsuarioPrivilegiado(app, superToken, usuarioPortaria);
   });
@@ -494,7 +507,7 @@ describe('AuthModule (e2e)', () => {
       unidade: SEED_UNIDADE,
     };
 
-    const superToken = await getSeededSuperToken();
+    const superToken = await getSuperToken();
     await criarUsuarioPrivilegiado(app, superToken, usuarioPortariaTurno);
 
     const RealDate = Date;
@@ -675,7 +688,7 @@ describe('AuthModule (e2e)', () => {
   });
 
   it('GET /authenticate/validate-token deve retornar 401 para access token de usuário com acesso revogado (card #46)', async () => {
-    const superToken = await getSeededSuperToken();
+    const superToken = await getSuperToken();
     const { usuario, token } = await criarUsuarioPrivilegiadoComToken(
       app,
       superToken,
@@ -709,7 +722,7 @@ describe('AuthModule (e2e)', () => {
   });
 
   it('GET /authenticate/validate-token deve retornar 401 para access token de usuário excluído (card #46)', async () => {
-    const superToken = await getSeededSuperToken();
+    const superToken = await getSuperToken();
     const { usuario, token } = await criarUsuarioPrivilegiadoComToken(
       app,
       superToken,
@@ -738,7 +751,7 @@ describe('AuthModule (e2e)', () => {
   });
 
   it('POST /authenticate/refresh-token deve retornar 401 e não emitir novos tokens para usuário com acesso revogado (card #46)', async () => {
-    const superToken = await getSeededSuperToken();
+    const superToken = await getSuperToken();
     const senha = 'Senha@123';
     const email = `auth.test.refresh.revogado.${RUN_ID}@teste.com`;
     const usuario = await criarUsuarioPrivilegiado(app, superToken, {

@@ -11,6 +11,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UsePipes,
   ValidationPipe,
 } from '@nestjs/common';
@@ -22,13 +23,17 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { KNEX_CONNECTION } from '../database/database.constants';
-import { ParseUUIDPtPipe } from '../common/pipes/parse-uuid-pt.pipe';
+import {
+  ParseUUIDOpcionalPtPipe,
+  ParseUUIDPtPipe,
+} from '../common/pipes/parse-uuid-pt.pipe';
 import { Perfil } from './enums/perfil.enum';
 import { CreateFuncionarioDto } from './dto/create-funcionario.dto';
 import { UpdatePasswordDto } from './dto/update-password.dto';
 import { UpdateUnidadeUsuarioDto } from './dto/update-unidade-usuario.dto';
 import { UpdateUsuarioRoleDto } from './dto/update-usuario-role.dto';
 import { UpdateUsuarioDto } from './dto/update-usuario.dto';
+import { podeExcluirOuRestaurar } from './regras-de-perfil';
 import { UsuariosService } from './usuarios.service';
 
 @Controller('usuarios')
@@ -40,10 +45,19 @@ export class UsuariosController {
     @Inject(KNEX_CONNECTION) private readonly knex: Knex,
   ) {}
 
+  /**
+   * `uuid_condominio` (opcional, card #259) filtra a lista só para o `super`,
+   * para a aba "Administradores" da Plataforma; para o admin o escopo já é o
+   * próprio condomínio e o filtro é ignorado. Lido como parâmetro avulso:
+   * outros parâmetros de query continuam ignorados, como antes.
+   */
   @Get()
   @Roles(Perfil.SUPER, Perfil.ADMIN)
-  async findAll(@CurrentUser() user: JwtPayload) {
-    const result = await this.usuariosService.findAll(user);
+  async findAll(
+    @CurrentUser() user: JwtPayload,
+    @Query('uuid_condominio', ParseUUIDOpcionalPtPipe) uuidCondominio?: string,
+  ) {
+    const result = await this.usuariosService.findAll(user, uuidCondominio);
     if (user.perfil === Perfil.SUPER) return result;
     return result.filter((u) => u.perfil !== Perfil.SUPER);
   }
@@ -374,6 +388,38 @@ export class UsuariosController {
     });
   }
 
+  /**
+   * Nova senha provisória para um morador (spec
+   * `cadastro-moradores-pelo-admin`, card #259): devolve
+   * `{ senha_provisoria }` uma única vez. A auditoria registra só o fato,
+   * nunca a senha.
+   */
+  @Post(':id/senha-provisoria')
+  @HttpCode(HttpStatus.OK)
+  @Roles(Perfil.SUPER, Perfil.ADMIN)
+  gerarNovaSenhaProvisoria(
+    @Param('id', ParseUUIDPtPipe) id: string,
+    @CurrentUser() user: JwtPayload,
+    @AuditoriaCtx() ctx: AuditoriaContext,
+  ) {
+    return this.knex.transaction(async (trx) => {
+      const resposta = await this.usuariosService.gerarNovaSenhaProvisoria(
+        id,
+        user,
+        trx,
+      );
+      await this.auditoriaService.registrarEmTrx(
+        {
+          ctx,
+          user_mail: user.email,
+          description: `Nova senha provisória gerada para o morador. (uuid: ${id})`,
+        },
+        trx,
+      );
+      return resposta;
+    });
+  }
+
   @Post('update-password')
   @HttpCode(HttpStatus.OK)
   updatePassword(
@@ -411,15 +457,11 @@ export class UsuariosController {
         );
       }
 
+      // A regra de perfil é a mesma da restauração (#221); o próprio usuário
+      // é a exceção desta rota.
       const podeExcluir =
-        (user.perfil === Perfil.SUPER &&
-          (ehProprioUsuario || usuarioAlvo.perfil !== Perfil.SUPER)) ||
-        (user.perfil === Perfil.ADMIN &&
-          (ehProprioUsuario ||
-            usuarioAlvo.perfil === Perfil.PORTARIA ||
-            usuarioAlvo.perfil === Perfil.MORADOR)) ||
-        ((user.perfil === Perfil.PORTARIA || user.perfil === Perfil.MORADOR) &&
-          ehProprioUsuario);
+        ehProprioUsuario ||
+        podeExcluirOuRestaurar(user.perfil, usuarioAlvo.perfil);
 
       if (!podeExcluir) {
         throw new ForbiddenException(
@@ -483,6 +525,15 @@ export class UsuariosController {
       }
 
       await this.usuariosService.assertMesmoCondominio(user, usuarioAlvo, trx);
+
+      // Mesma regra de perfil da exclusão (spec
+      // `isolamento-multitenant-usuarios`, #221): o admin não restaura admin
+      // nem super, e o super não restaura super.
+      if (!podeExcluirOuRestaurar(user.perfil, usuarioAlvo.perfil)) {
+        throw new ForbiddenException(
+          'Seu perfil não possui permissão para restaurar este usuário.',
+        );
+      }
 
       await this.usuariosService.restore(id, user, trx);
       await this.auditoriaService.registrarEmTrx(
