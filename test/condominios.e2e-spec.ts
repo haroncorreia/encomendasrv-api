@@ -67,6 +67,8 @@ const CAMPOS_INTERNOS = [
   'status_alterado_em',
   'status_alterado_por',
   'cadastro_publico',
+  // Fuso horário (change `reservas-de-espacos`): só o `super` o vê e altera.
+  'fuso_horario',
 ];
 
 /** O corpo tem exatamente os campos de negócio, nem mais nem menos. */

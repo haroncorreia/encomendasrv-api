@@ -577,7 +577,10 @@ export async function criarFixtureDoisCondominios(
  * encomendas do condomínio B, as de titular da fixture e as registradas em
  * `encomendasCriadas`, com as fotos (registro e arquivo), os eventos e as
  * notificações delas, e as transportadoras do B e as registradas em
- * `transportadorasCriadas`.
+ * `transportadorasCriadas`. Desde a change `reservas-de-espacos`, também as
+ * reservas, os bloqueios e os espaços do B, as reservas feitas, canceladas
+ * ou decididas por usuários da fixture (em qualquer condomínio) e os módulos
+ * ligados no B.
  */
 export async function removerFixtureDoisCondominios(
   knex: Knex,
@@ -627,6 +630,23 @@ export async function removerFixtureDoisCondominios(
     await knex('encomendas').whereIn('uuid', encomendas).del();
   }
 
+  // Reservas (change `reservas-de-espacos`): as FKs para usuários, espaços e
+  // condomínios são RESTRICT. Saem as do B e as feitas, canceladas ou
+  // decididas por usuários da fixture (em qualquer condomínio), depois os
+  // bloqueios e os espaços do B.
+  await knex('reservas')
+    .where('uuid_condominio', fixture.condominioB.uuid)
+    .orWhereIn('uuid_usuario', usuarios)
+    .orWhereIn('cancelada_por', usuarios)
+    .orWhereIn('decidida_por', usuarios)
+    .del();
+  await knex('espaco_bloqueios')
+    .where('uuid_condominio', fixture.condominioB.uuid)
+    .del();
+  await knex('espacos')
+    .where('uuid_condominio', fixture.condominioB.uuid)
+    .del();
+
   if (usuarios.length > 0) {
     await knex('encomendas_eventos').whereIn('uuid_usuario', usuarios).del();
     await knex('notificacoes').whereIn('uuid_usuario', usuarios).del();
@@ -640,6 +660,11 @@ export async function removerFixtureDoisCondominios(
   await knex('transportadoras')
     .where('uuid_condominio', fixture.condominioB.uuid)
     .orWhereIn('uuid', fixture.transportadorasCriadas)
+    .del();
+  // A FK de `condominio_modulos.uuid_condominio` é RESTRICT (#185): os
+  // módulos que um teste ligou no B saem antes dele.
+  await knex('condominio_modulos')
+    .where('uuid_condominio', fixture.condominioB.uuid)
     .del();
   await knex('condominios').where({ uuid: fixture.condominioB.uuid }).del();
 }

@@ -20,6 +20,7 @@ import { ModuloAtivoGuard } from './modulos/modulo-ativo.guard';
 import { ModulosModule } from './modulos/modulos.module';
 import { NotificacoesModule } from './notificacoes/notificacoes.module';
 import { PushModule } from './push/push.module';
+import { ReservasModule } from './reservas/reservas.module';
 import { TransportadorasModule } from './transportadoras/transportadoras.module';
 import { UnidadesModule } from './unidades/unidades.module';
 import { UsuariosModule } from './usuarios/usuarios.module';
@@ -45,6 +46,7 @@ import { UsuariosModule } from './usuarios/usuarios.module';
     PushModule,
     NotificacoesModule,
     DeviceTokensModule,
+    ReservasModule,
     AuthModule,
   ],
   controllers: [AppController],

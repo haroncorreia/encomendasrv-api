@@ -21,6 +21,7 @@
     "test:e2e": "jest --config ./test/jest-e2e.json --runInBand",
     "test:e2e:watch": "jest --config ./test/jest-e2e.json --watch --runInBand",
     "test:criar-super": "ts-node scripts/criar-super-teste.ts",
+    "reservas:espacos-iniciais": "ts-node scripts/reservas-espacos-iniciais.ts",
     "migrate:latest": "knex --knexfile knexfile.ts migrate:latest",
     "migrate:rollback": "knex --knexfile knexfile.ts migrate:rollback",
     "migrate:make": "knex --knexfile knexfile.ts migrate:make",

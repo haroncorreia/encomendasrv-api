@@ -57,6 +57,8 @@ const MENSAGEM_403_CNPJ =
   'Seu perfil não possui permissão para alterar o CNPJ do condomínio.';
 const MENSAGEM_403_CADASTRO_PUBLICO =
   'Seu perfil não possui permissão para alterar o cadastro público do condomínio.';
+const MENSAGEM_403_FUSO_HORARIO =
+  'Seu perfil não possui permissão para alterar o fuso horário do condomínio.';
 const MENSAGEM_409_CNPJ = 'Já existe um condomínio com este CNPJ.';
 
 /** Quantos códigos coincidentes o 409 do cadastro público cita. */
@@ -275,6 +277,10 @@ export class CondominiosService {
         uf: dto.uf ?? null,
         telefone: dto.telefone ?? null,
         email: dto.email ?? null,
+        // Sem o fuso, vale o padrão da coluna (America/Rio_Branco).
+        ...(dto.fuso_horario !== undefined && {
+          fuso_horario: dto.fuso_horario,
+        }),
         status: StatusCondominio.ATIVO,
         created_by: user.email,
         updated_by: user.email,
@@ -582,7 +588,8 @@ export class CondominiosService {
    * Altera o condomínio dentro do escopo do chamador, com escopo e alvo lidos
    * no mesmo `trx` da escrita. Ordem das checagens: 404 → 403 de escopo → 403
    * dos campos só do `super` (quem não é `super` enviando `cnpj`, mesmo igual
-   * ao atual, ou `cadastro_publico`) → 409 de CNPJ → 409 de colisão ao ligar o
+   * ao atual, `cadastro_publico` ou `fuso_horario`) → 409 de CNPJ → 409 de
+   * colisão ao ligar o
    * cadastro público (#159) → UPDATE. Os 403 saem antes dos 409, porque estes
    * revelariam dados de outro condomínio. E-mail e telefone não são únicos
    * (#182/#184). Ligar o cadastro público precisa rodar dentro de
@@ -613,6 +620,10 @@ export class CondominiosService {
       if (dto.cadastro_publico !== undefined) {
         throw new ForbiddenException(MENSAGEM_403_CADASTRO_PUBLICO);
       }
+
+      if (dto.fuso_horario !== undefined) {
+        throw new ForbiddenException(MENSAGEM_403_FUSO_HORARIO);
+      }
     }
 
     if (dto.cnpj !== undefined) {
@@ -635,6 +646,9 @@ export class CondominiosService {
       ...(dto.email !== undefined && { email: dto.email }),
       ...(dto.cadastro_publico !== undefined && {
         cadastro_publico: dto.cadastro_publico,
+      }),
+      ...(dto.fuso_horario !== undefined && {
+        fuso_horario: dto.fuso_horario,
       }),
       updated_at: new Date(),
       updated_by: user.email,

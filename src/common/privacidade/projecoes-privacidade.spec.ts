@@ -37,6 +37,7 @@ describe('Projeções de privacidade dos objetos embutidos', () => {
       status_alterado_em: QUANDO,
       status_alterado_por: 'dono@plataforma.com',
       cadastro_publico: true,
+      fuso_horario: 'America/Rio_Branco',
       created_at: QUANDO,
       created_by: 'seed',
       updated_at: QUANDO,

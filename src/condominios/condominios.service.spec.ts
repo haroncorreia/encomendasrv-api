@@ -585,6 +585,69 @@ describe('CondominiosService: escopo de condomínio do chamador', () => {
       expect(escreveuOuChecouUnicidade()).toBe(false);
     });
 
+    describe('fuso horário (reservas-de-espacos, tarefa 1.3): só o super altera', () => {
+      const MENSAGEM_403_FUSO =
+        'Seu perfil não possui permissão para alterar o fuso horário do condomínio.';
+
+      it('Admin tenta alterar o fuso do próprio condomínio: 403 sem UPDATE, mesmo com outros campos válidos', async () => {
+        montarComTransacao(CONDOMINIO_A);
+
+        const erro = await erroDe(
+          atualizar(
+            CONDOMINIO_A,
+            { nome: 'Outro nome', fuso_horario: 'America/Sao_Paulo' },
+            chamador(Perfil.ADMIN),
+          ),
+        );
+
+        expect(erro).toBeInstanceOf(ForbiddenException);
+        expect(erro.message).toBe(MENSAGEM_403_FUSO);
+        expect(escreveu()).toBe(false);
+        expect(tabela[0].nome).toBe(`Condomínio ${CONDOMINIO_A}`);
+      });
+
+      it('admin do A no B com fuso_horario: o 403 de escopo vem antes do 403 do fuso', async () => {
+        montarComTransacao(CONDOMINIO_A);
+
+        const erro = await erroDe(
+          atualizar(
+            CONDOMINIO_B,
+            { fuso_horario: 'America/Sao_Paulo' },
+            chamador(Perfil.ADMIN),
+          ),
+        );
+
+        expect(erro.message).toBe(MENSAGEM_403);
+        expect(escreveu()).toBe(false);
+      });
+
+      it('Super altera o fuso: grava fuso_horario e recebe a linha completa com ele', async () => {
+        montarComTransacao(null);
+
+        const atualizado = await atualizar(
+          CONDOMINIO_B,
+          { fuso_horario: 'America/Sao_Paulo' },
+          chamador(Perfil.SUPER),
+        );
+
+        expect(tabela[1].fuso_horario).toBe('America/Sao_Paulo');
+        expect(atualizado).toMatchObject({ fuso_horario: 'America/Sao_Paulo' });
+      });
+
+      it('sem fuso_horario no corpo, o UPDATE não envia a coluna', async () => {
+        montarComTransacao(null);
+
+        await atualizar(
+          CONDOMINIO_B,
+          { nome: 'Nome B' },
+          chamador(Perfil.SUPER),
+        );
+
+        const [{ args }] = chamadas.filter((c) => c.metodo === 'update');
+        expect(args[0]).not.toHaveProperty('fuso_horario');
+      });
+    });
+
     it('admin sem condomínio: 403 e nada é escrito', async () => {
       montarComTransacao(SEM_CONDOMINIO);
 
@@ -1096,6 +1159,25 @@ describe('CondominiosService: escopo de condomínio do chamador', () => {
         telefone: null,
         email: null,
       });
+    });
+
+    it('Super cria com fuso_horario: o INSERT grava o fuso informado (reservas-de-espacos, tarefa 1.3)', async () => {
+      montarParaCriar();
+
+      const criado = await criar({ fuso_horario: 'America/Manaus' });
+
+      const [{ args }] = chamadas.filter((c) => c.metodo === 'insert');
+      expect(args[0]).toMatchObject({ fuso_horario: 'America/Manaus' });
+      expect(criado).toMatchObject({ fuso_horario: 'America/Manaus' });
+    });
+
+    it('Super cria sem fuso_horario: o INSERT não envia a coluna, e vale o padrão do banco (America/Rio_Branco)', async () => {
+      montarParaCriar();
+
+      await criar({});
+
+      const [{ args }] = chamadas.filter((c) => c.metodo === 'insert');
+      expect(args[0]).not.toHaveProperty('fuso_horario');
     });
 
     it('Condomínio criado já tem transportadoras: copia a lista padrão para o condomínio inserido, com o mesmo trx, logo depois do INSERT', async () => {

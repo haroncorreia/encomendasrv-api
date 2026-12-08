@@ -384,4 +384,53 @@ describe('DTOs de condomínios', () => {
       },
     );
   });
+  /**
+   * Fuso horário do condomínio (change `reservas-de-espacos`, tarefa 1.3, spec
+   * `gestao-condominios`): opcional nos dois DTOs, gravado com o nome IANA
+   * canônico. O 403 de quem não é `super` fica no service.
+   */
+  describe('fuso_horario (reservas-de-espacos)', () => {
+    const MENSAGEM_FUSO =
+      'Informe um fuso horário válido (ex.: America/Rio_Branco).';
+    const criacao = { nome: 'Condomínio Fuso', cnpj: '11222333000181' };
+
+    it.each<[string, new () => unknown, Record<string, unknown>]>([
+      ['PATCH', UpdateCondominioDto, {}],
+      ['POST', CreateCondominioDto, criacao],
+    ])(
+      '%s: corpo sem fuso_horario continua válido e não ganha o campo (retrocompatibilidade)',
+      async (_rota, dto, corpo) => {
+        // O service só grava o fuso quando ele é diferente de `undefined`.
+        const validado = (await validar(dto, corpo)) as {
+          fuso_horario?: string;
+        };
+        expect(validado.fuso_horario).toBeUndefined();
+      },
+    );
+
+    it.each<[string, new () => unknown, Record<string, unknown>]>([
+      ['PATCH', UpdateCondominioDto, {}],
+      ['POST', CreateCondominioDto, criacao],
+    ])(
+      '%s: fuso válido é aceito com o nome canônico',
+      async (_rota, dto, corpo) => {
+        await expect(
+          validar(dto, { ...corpo, fuso_horario: 'america/sao_paulo' }),
+        ).resolves.toMatchObject({ fuso_horario: 'America/Sao_Paulo' });
+      },
+    );
+
+    it.each<[string, new () => unknown, Record<string, unknown>, unknown]>([
+      ['PATCH, fuso desconhecido', UpdateCondominioDto, {}, 'Marte/Base'],
+      ['POST, fuso desconhecido', CreateCondominioDto, criacao, 'Marte/Base'],
+      ['PATCH, offset', UpdateCondominioDto, {}, '+05:00'],
+      ['PATCH, nulo', UpdateCondominioDto, {}, null],
+      ['PATCH, vazio', UpdateCondominioDto, {}, ''],
+      ['POST, nulo', CreateCondominioDto, criacao, null],
+    ])('%s: 400 com a mensagem do fuso', async (_rotulo, dto, corpo, fuso) => {
+      expect(
+        await mensagensDo400(dto, { ...corpo, fuso_horario: fuso }),
+      ).toEqual([MENSAGEM_FUSO]);
+    });
+  });
 });

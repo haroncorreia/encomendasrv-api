@@ -1,4 +1,5 @@
 import { Perfil } from '../enums/perfil.enum';
+import { VinculoMorador } from '../enums/vinculo-morador.enum';
 
 export interface Usuario {
   uuid: string;
@@ -11,6 +12,12 @@ export interface Usuario {
   celular: string;
   senha: string;
   perfil: Perfil;
+
+  /**
+   * Vínculo do morador com a unidade (change `reservas-de-espacos`). Nulo vale
+   * como proprietário. Só sai nas respostas para `admin` e `super`.
+   */
+  vinculo: VinculoMorador | null;
 
   // Senha provisória (card #259). O MariaDB devolve o boolean como 0/1.
   deve_trocar_senha: boolean | number;

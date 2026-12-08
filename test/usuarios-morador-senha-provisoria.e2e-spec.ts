@@ -76,6 +76,13 @@ const CAMPOS_RESPOSTA_V122 = [
   'deleted_by',
 ];
 
+/**
+ * Campos que a resposta ganhou depois da v1.2.2, todos aditivos: o `vinculo`
+ * do morador (change `reservas-de-espacos`), que sai para `admin` e `super`.
+ * Os apps antigos ignoram campos a mais.
+ */
+const CAMPOS_ADITIVOS_RESERVAS = ['vinculo'];
+
 interface UsuarioCriado {
   uuid: string;
   email: string;
@@ -258,7 +265,11 @@ describe('Morador pelo admin com senha provisória (card #259, e2e)', () => {
       expect(criado.aproved_at).not.toBeNull();
       // A resposta é a da v1.2.2 mais a senha provisória, e só ela.
       expect(Object.keys(criado).sort()).toEqual(
-        [...CAMPOS_RESPOSTA_V122, 'senha_provisoria'].sort(),
+        [
+          ...CAMPOS_RESPOSTA_V122,
+          ...CAMPOS_ADITIVOS_RESERVAS,
+          'senha_provisoria',
+        ].sort(),
       );
       expect(criado.senha_provisoria).toHaveLength(10);
       expect(criado.senha_provisoria).toMatch(POLITICA_DE_SENHA);
@@ -450,7 +461,7 @@ describe('Morador pelo admin com senha provisória (card #259, e2e)', () => {
 
       expect(res.status).toBe(201);
       expect(Object.keys(res.body as object).sort()).toEqual(
-        [...CAMPOS_RESPOSTA_V122].sort(),
+        [...CAMPOS_RESPOSTA_V122, ...CAMPOS_ADITIVOS_RESERVAS].sort(),
       );
       const linha = await linhaDoUsuario((res.body as UsuarioCriado).uuid);
       expect(Number(linha.deve_trocar_senha)).toBe(0);

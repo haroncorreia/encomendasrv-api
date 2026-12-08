@@ -1,6 +1,10 @@
 import { Transform } from 'class-transformer';
-import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
+import { IsNotEmpty, IsString, MaxLength, ValidateIf } from 'class-validator';
 import { IsCnpj, normalizarCnpj } from '../../common/validators/cnpj';
+import {
+  IsFusoHorario,
+  normalizarFusoHorario,
+} from '../../common/validators/fuso-horario';
 import { DadosCadastraisCondominioDto } from './dados-cadastrais-condominio.dto';
 
 /**
@@ -24,4 +28,14 @@ export class CreateCondominioDto extends DadosCadastraisCondominioDto {
   @IsNotEmpty({ message: 'O CNPJ é obrigatório.' })
   @IsCnpj()
   cnpj!: string;
+
+  /**
+   * Fuso horário IANA (change `reservas-de-espacos`, design D2). Opcional: sem
+   * ele, vale o padrão da coluna, `America/Rio_Branco`. Gravado com o nome
+   * canônico; `null` dá 400.
+   */
+  @Transform(({ value }) => normalizarFusoHorario(value))
+  @ValidateIf((dto: CreateCondominioDto) => dto.fuso_horario !== undefined)
+  @IsFusoHorario()
+  fuso_horario?: string;
 }

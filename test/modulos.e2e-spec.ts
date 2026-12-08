@@ -24,7 +24,7 @@ import {
   tokenDoUsuarioFixture,
   UsuarioFixture,
 } from './utils/e2e-dois-condominios';
-import { SUPER_E2E } from './utils/e2e-usuarios';
+import { garantirSuperE2E, SUPER_E2E } from './utils/e2e-usuarios';
 
 /**
  * Rotas de um módulo opcional, SÓ DE TESTE (tarefa 4.5 da change
@@ -61,8 +61,10 @@ interface ContagemRegistros {
  * de teste tem um condomínio só (#150): o A é o do seed, o B e seus usuários
  * vêm de `utils/e2e-dois-condominios.ts`, e este arquivo cria ainda um
  * `super` dedicado, uma portaria sem condomínio e um condomínio excluído
- * (soft delete). Tudo é removido no `afterAll`, sem resíduo e sem tocar no
- * seed. Cada teste começa sem nenhum módulo configurado.
+ * (soft delete). Tudo é removido no `afterAll`, sem resíduo. Cada teste
+ * começa sem nenhum módulo configurado: as linhas do seed no A (o seed liga
+ * `reservas`, change `reservas-de-espacos`) são guardadas e devolvidas no
+ * `afterAll`.
  */
 describe('ModulosModule (e2e)', () => {
   let app: INestApplication<App>;
@@ -76,6 +78,8 @@ describe('ModulosModule (e2e)', () => {
   let condominioB: string;
   /** Condomínio com `deleted_at` preenchido, criado por este arquivo. */
   const condominioExcluido = randomUUID();
+  /** Linhas de `condominio_modulos` do A como o seed as deixou. */
+  let modulosDoSeed: Array<Record<string, unknown>> = [];
 
   let superUsuario: UsuarioFixture;
   let superToken: string;
@@ -224,10 +228,17 @@ describe('ModulosModule (e2e)', () => {
     jwtService = app.get(JwtService);
     configService = app.get(ConfigService);
 
+    // O `super` real dos e2e fica no banco até o fim da execução: criado
+    // antes da contagem, ele não conta como resíduo quando este arquivo é o
+    // primeiro a usar a fixture.
+    await garantirSuperE2E(knex);
     contagemAntes = await contarRegistros();
     fx = await criarFixtureDoisCondominios(knex, jwtService, configService);
     condominioA = fx.condominioA.uuid;
     condominioB = fx.condominioB.uuid;
+    modulosDoSeed = await knex('condominio_modulos')
+      .where({ uuid_condominio: condominioA })
+      .select('*');
 
     superUsuario = await inserirUsuarioFixture(knex, fx, {
       perfil: 'super',
@@ -271,6 +282,9 @@ describe('ModulosModule (e2e)', () => {
     // `fx` fica indefinido se a criação falhou (ela já desfaz o que inseriu).
     if (fx) {
       await limparModulos();
+      if (modulosDoSeed.length > 0) {
+        await knex('condominio_modulos').insert(modulosDoSeed);
+      }
       await knex('condominios').where({ uuid: condominioExcluido }).del();
       await removerFixtureDoisCondominios(knex, fx);
     }

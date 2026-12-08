@@ -66,6 +66,13 @@ const CAMPOS_RESPOSTA_V122 = [
 ];
 
 /**
+ * Campos que a resposta ganhou depois da v1.2.2, todos aditivos: o `vinculo`
+ * do morador (change `reservas-de-espacos`), que sai para `admin` e `super`.
+ * Os apps antigos ignoram campos a mais.
+ */
+const CAMPOS_ADITIVOS_RESERVAS = ['vinculo'];
+
+/**
  * Vínculo de condomínio no cadastro administrativo de funcionário (card #167,
  * change `vincular-funcionario-ao-condominio`, spec
  * `isolamento-multitenant-usuarios`).
@@ -281,7 +288,7 @@ describe('POST /usuarios: condomínio do funcionário (card #167, e2e)', () => {
 
         expect(res.status).toBe(201);
         expect(Object.keys(res.body as object).sort()).toEqual(
-          [...CAMPOS_RESPOSTA_V122].sort(),
+          [...CAMPOS_RESPOSTA_V122, ...CAMPOS_ADITIVOS_RESERVAS].sort(),
         );
         expect((res.body as UsuarioCriadoResposta).uuid_condominio).toBe(
           adminSeed.uuid_condominio,

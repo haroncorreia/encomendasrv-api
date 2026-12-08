@@ -33,6 +33,7 @@ import { Unidade } from '../unidades/interfaces/unidade.interface';
 import { CreateUsuarioDto } from './dto/create-usuario.dto';
 import { MENSAGEM_MORADOR_SEM_UNIDADE } from './dto/create-funcionario.dto';
 import { Perfil } from './enums/perfil.enum';
+import { VinculoMorador } from './enums/vinculo-morador.enum';
 import { UpdateUsuarioDto } from './dto/update-usuario.dto';
 import { Usuario } from './interfaces/usuario.interface';
 import {
@@ -75,11 +76,20 @@ type UsuarioComCondominio = UsuarioSemCredenciais & {
  */
 type UsuarioResposta = Omit<
   UsuarioComCondominio,
-  'condominio' | 'aprovado_por'
+  'condominio' | 'aprovado_por' | 'vinculo'
 > & {
   condominio: CondominioResposta | null;
   aprovado_por: UsuarioSemCredenciais | AprovadorResumo | null;
+  /** Só para `admin` e `super` (change `reservas-de-espacos`). */
+  vinculo?: VinculoMorador | null;
 };
+
+/**
+ * Perfis que recebem o `vinculo` do morador nas respostas de usuário (change
+ * `reservas-de-espacos`, design D7): quem o define. Para a portaria e o
+ * morador, as respostas ficam como antes.
+ */
+const PERFIS_QUE_VEEM_VINCULO: readonly Perfil[] = [Perfil.SUPER, Perfil.ADMIN];
 
 /**
  * Dados de um usuário novo, do auto-cadastro ou do cadastro administrativo. A
@@ -166,6 +176,13 @@ const SEM_SENHA_PROVISORIA = {
   senha_provisoria_expira_em: null,
 } as const satisfies Partial<Usuario>;
 
+/**
+ * 400 do vínculo para quem não é morador (change `reservas-de-espacos`, spec
+ * `vinculo-morador`).
+ */
+const MENSAGEM_VINCULO_SO_MORADOR =
+  'O vínculo só pode ser definido para moradores.';
+
 /** 403 da nova senha provisória para quem não é morador (card #259). */
 const MENSAGEM_SENHA_PROVISORIA_SO_MORADOR =
   'A senha provisória só pode ser gerada para moradores.';
@@ -195,19 +212,25 @@ export class UsuariosService {
    * card #239, Issues #230, #193 e #223): para quem não é `super`, o
    * condomínio só com os campos de negócio, o aprovador como `{uuid, nome,
    * email}` (o `super` vira "Plataforma") e a autoria do `super`, no usuário e
-   * na unidade, como "plataforma". O `super` recebe como antes. Ponto único de
-   * saída das rotas que devolvem usuário com os relacionamentos.
+   * na unidade, como "plataforma". O `super` recebe como antes. O `vinculo`
+   * do morador sai só para `admin` e `super` (change `reservas-de-espacos`).
+   * Ponto único de saída das rotas que devolvem usuário com os
+   * relacionamentos.
    */
   private async paraResposta(
     usuarios: UsuarioComCondominio[],
     ator: JwtPayload,
     trx?: Knex.Transaction,
   ): Promise<UsuarioResposta[]> {
-    const projetados: UsuarioResposta[] = usuarios.map((usuario) => ({
-      ...usuario,
-      condominio: projetarCondominio(usuario.condominio, ator),
-      aprovado_por: projetarAprovador(usuario.aprovado_por, ator),
-    }));
+    const veVinculo = PERFIS_QUE_VEEM_VINCULO.includes(ator.perfil);
+    const projetados: UsuarioResposta[] = usuarios.map(
+      ({ vinculo, ...usuario }) => ({
+        ...usuario,
+        ...(veVinculo && { vinculo }),
+        condominio: projetarCondominio(usuario.condominio, ator),
+        aprovado_por: projetarAprovador(usuario.aprovado_por, ator),
+      }),
+    );
 
     return this.privacidade.mascararAutoria(projetados, ator, trx);
   }
@@ -539,29 +562,36 @@ export class UsuariosService {
    * `aprovado_por` inteiros, autoria sem máscara. Só para uso interno
    * (checagem de existência, renovação de sessão); não sai para a rota.
    */
-  async findOneInterno(uuid: string): Promise<UsuarioComCondominio> {
-    const usuario = await this.query.where({ uuid }).first();
+  async findOneInterno(
+    uuid: string,
+    trx?: Knex.Transaction,
+  ): Promise<UsuarioComCondominio> {
+    const qb = trx ?? this.knex;
+    const usuario = await qb<Usuario>(TABLE)
+      .where({ uuid })
+      .whereNull('deleted_at')
+      .first();
     if (!usuario) {
       throw new NotFoundException(`Usuário com uuid ${uuid} não encontrado.`);
     }
 
     const [condominio, unidade, aprovadorRaw] = await Promise.all([
       usuario.uuid_condominio
-        ? this.knex<Condominio>('condominios')
+        ? qb<Condominio>('condominios')
             .where({ uuid: usuario.uuid_condominio })
             .whereNull('deleted_at')
             .first()
             .then((r) => r ?? null)
         : Promise.resolve(null),
       usuario.uuid_unidade
-        ? this.knex<Unidade>('unidades')
+        ? qb<Unidade>('unidades')
             .where({ uuid: usuario.uuid_unidade })
             .whereNull('deleted_at')
             .first()
             .then((r) => r ?? null)
         : Promise.resolve(null),
       usuario.aproved_by_uuid_usuario
-        ? this.knex<Usuario>(TABLE)
+        ? qb<Usuario>(TABLE)
             .where({ uuid: usuario.aproved_by_uuid_usuario })
             .first()
             .then((r) => r ?? null)
@@ -1311,6 +1341,41 @@ export class UsuariosService {
       ator,
       trx,
     );
+  }
+
+  /**
+   * Vínculo do morador (change `reservas-de-espacos`, spec `vinculo-morador`,
+   * design D7): o admin, no próprio condomínio, e o `super`. Ordem: 404 → 403
+   * de condomínio (a guarda das escritas) → 400 se o alvo não é morador. Lê o
+   * alvo e devolve o usuário na transação da escrita, com o vínculo anterior
+   * para a auditoria.
+   */
+  async definirVinculo(
+    uuid: string,
+    vinculo: VinculoMorador | null,
+    ator: JwtPayload,
+    trx: Knex.Transaction,
+  ): Promise<{ anterior: VinculoMorador | null; usuario: UsuarioResposta }> {
+    const { alvo } = await this.alvoDaEscritaNoEscopo(uuid, ator, trx);
+
+    if (alvo.perfil !== Perfil.MORADOR) {
+      throw new BadRequestException(MENSAGEM_VINCULO_SO_MORADOR);
+    }
+
+    await trx<Usuario>(TABLE).where({ uuid }).update({
+      vinculo,
+      updated_at: new Date(),
+      updated_by: ator.email,
+    });
+
+    return {
+      anterior: alvo.vinculo ?? null,
+      usuario: await this.umParaResposta(
+        await this.findOneInterno(uuid, trx),
+        ator,
+        trx,
+      ),
+    };
   }
 
   /**

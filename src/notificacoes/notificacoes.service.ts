@@ -383,6 +383,37 @@ export class NotificacoesService {
     );
   }
 
+  /**
+   * Alerta avulso para um usuário (tipo `ALERTA_SISTEMA`, sem encomenda),
+   * gravado na transação de quem chama: some junto se ela for desfeita
+   * (change `reservas-de-espacos`, design D6). O push fica com quem chama.
+   */
+  async registrarAlertaEmTrx(
+    params: {
+      uuid_usuario: string;
+      titulo: string;
+      mensagem: string;
+      actorEmail: string;
+    },
+    trx: Knex.Transaction,
+  ): Promise<void> {
+    await this.insertManyInTrx(
+      [
+        {
+          uuid_usuario: params.uuid_usuario,
+          uuid_encomenda: null,
+          tipo: TipoNotificacao.ALERTA_SISTEMA,
+          titulo: params.titulo,
+          mensagem: params.mensagem,
+          canal: 'app',
+          enviado_em: new Date(),
+        },
+      ],
+      params.actorEmail,
+      trx,
+    );
+  }
+
   async registrarNotificacoesMovimentacaoEncomendaEmTrx(
     params: {
       acao: 'criada' | 'atualizada';

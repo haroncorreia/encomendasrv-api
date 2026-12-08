@@ -33,8 +33,14 @@ import { UpdatePasswordDto } from './dto/update-password.dto';
 import { UpdateUnidadeUsuarioDto } from './dto/update-unidade-usuario.dto';
 import { UpdateUsuarioRoleDto } from './dto/update-usuario-role.dto';
 import { UpdateUsuarioDto } from './dto/update-usuario.dto';
+import { UpdateVinculoUsuarioDto } from './dto/update-vinculo-usuario.dto';
+import { VinculoMorador } from './enums/vinculo-morador.enum';
 import { podeExcluirOuRestaurar } from './regras-de-perfil';
 import { UsuariosService } from './usuarios.service';
+
+/** Vínculo como a auditoria o descreve: nulo é "não informado". */
+const rotuloDoVinculo = (vinculo: VinculoMorador | null): string =>
+  vinculo ?? 'não informado';
 
 @Controller('usuarios')
 @UsePipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
@@ -380,6 +386,43 @@ export class UsuariosController {
           ctx,
           user_mail: user.email,
           description: `Unidade do usuário corrigida para '${dto.unidade}'. (uuid: ${id})`,
+        },
+        trx,
+      );
+
+      return usuario;
+    });
+  }
+
+  /**
+   * Vínculo do morador (change `reservas-de-espacos`, spec `vinculo-morador`,
+   * design D7): endpoint próprio, para não mexer nos DTOs de `aprove-user` e
+   * de `PATCH /usuarios/:id`. O admin altera só moradores do próprio
+   * condomínio (403 fora dele) e o `super`, de qualquer um; alvo que não é
+   * morador dá 400. Devolve o usuário, com o `vinculo`, e registra a
+   * auditoria na mesma transação.
+   */
+  @Patch(':id/vinculo')
+  @Roles(Perfil.SUPER, Perfil.ADMIN)
+  definirVinculo(
+    @Param('id', ParseUUIDPtPipe) id: string,
+    @Body() dto: UpdateVinculoUsuarioDto,
+    @CurrentUser() user: JwtPayload,
+    @AuditoriaCtx() ctx: AuditoriaContext,
+  ) {
+    return this.knex.transaction(async (trx) => {
+      const { anterior, usuario } = await this.usuariosService.definirVinculo(
+        id,
+        dto.vinculo,
+        user,
+        trx,
+      );
+
+      await this.auditoriaService.registrarEmTrx(
+        {
+          ctx,
+          user_mail: user.email,
+          description: `Vínculo do morador alterado de ${rotuloDoVinculo(anterior)} para ${rotuloDoVinculo(dto.vinculo)}. (uuid: ${id})`,
         },
         trx,
       );

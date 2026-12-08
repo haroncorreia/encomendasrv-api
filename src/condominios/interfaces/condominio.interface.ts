@@ -30,6 +30,12 @@ export interface Condominio {
    * mysql2 devolve como 0 ou 1: as respostas a convertem para booleano.
    */
   cadastro_publico: boolean;
+  /**
+   * Fuso horário IANA em que as regras de reserva calculam "hoje" e os
+   * horários (change `reservas-de-espacos`). Padrão `America/Rio_Branco`. Só o
+   * `super` o vê e o altera.
+   */
+  fuso_horario: string;
   created_at: Date;
   created_by: string;
   updated_at: Date;

@@ -494,4 +494,120 @@ describe('PushService: push só para usuários com acesso ativo', () => {
       ]);
     });
   });
+  describe('data por aparelho, conforme o app_version (change reservas-de-espacos, design D6)', () => {
+    const BASE = { tipo: 'ALERTA_SISTEMA' };
+    const COM_LINK = { ...BASE, deep_link: '/app/reservas/minhas' };
+
+    /** `deep_link` só para app 1.5.0 ou acima; o resto vai sem. */
+    const dataPorVersao = (versao: string | null) =>
+      versao !== null && ['1.5.0', '1.10.0'].includes(versao) ? COM_LINK : BASE;
+
+    const comVersao = (linha: Linha, versao: string | null): Linha => ({
+      ...linha,
+      app_version: versao,
+    });
+
+    beforeEach(() => {
+      tabelas.device_tokens = [
+        comVersao(dispositivo('d-antigo', 'u-ativo', 'token-1.3.0'), '1.3.0'),
+        comVersao(
+          dispositivo('d-sem-versao', 'u-ativo', 'token-sem-versao'),
+          null,
+        ),
+        comVersao(dispositivo('d-novo', 'u-ativo', 'token-1.5.0'), '1.5.0'),
+        comVersao(
+          dispositivo('d-novo-2', 'u-ativo-2', 'token-1.10.0'),
+          '1.10.0',
+        ),
+        comVersao(
+          dispositivo('d-revogado', 'u-revogado', 'token-revogado-novo'),
+          '1.5.0',
+        ),
+      ];
+      service = montarService(bancoEmMemoria(tabelas, alteracoes));
+    });
+
+    /** `data` com que cada token chegou ao Firebase. */
+    const dataDosTokens = () =>
+      Object.fromEntries(
+        enviar.mock.calls.flatMap(([mensagem]) => {
+          const { tokens, data } = mensagem as {
+            tokens: string[];
+            data: Record<string, string>;
+          };
+          return tokens.map((token) => [token, data]);
+        }),
+      );
+
+    it('App de loja 1.3.0 e aparelho sem versão: sem deep_link; App novo: com deep_link', async () => {
+      await service.sendToUsers(['u-ativo', 'u-ativo-2'], PAYLOAD, {
+        dataPorVersao,
+      });
+
+      expect(dataDosTokens()).toEqual({
+        'token-1.3.0': BASE,
+        'token-sem-versao': BASE,
+        'token-1.5.0': COM_LINK,
+        'token-1.10.0': COM_LINK,
+      });
+      // A notificação é a mesma para todos.
+      for (const [mensagem] of enviar.mock.calls) {
+        expect(mensagem).toMatchObject({
+          notification: { title: PAYLOAD.title, body: PAYLOAD.body },
+        });
+      }
+    });
+
+    it('sendToUser também aceita o data por versão', async () => {
+      await service.sendToUser('u-ativo-2', PAYLOAD, { dataPorVersao });
+
+      expect(dataDosTokens()).toEqual({ 'token-1.10.0': COM_LINK });
+    });
+
+    it('mantém o critério de acesso ativo: o revogado não recebe, nem com app novo', async () => {
+      await service.sendToUsers(['u-revogado', 'u-ativo-2'], PAYLOAD, {
+        dataPorVersao,
+      });
+
+      expect(tokensEnviados()).toEqual(['token-1.10.0']);
+    });
+
+    it('mantém os lotes de até 500 em cada grupo de data', async () => {
+      tabelas.device_tokens = [];
+      for (let i = 0; i < 600; i++) {
+        tabelas.device_tokens.push(
+          comVersao(dispositivo(`d-n${i}`, 'u-ativo', `token-n${i}`), '1.5.0'),
+        );
+      }
+      tabelas.device_tokens.push(
+        comVersao(dispositivo('d-velho', 'u-ativo', 'token-velho'), '1.3.0'),
+      );
+
+      await service.sendToUsers(['u-ativo'], PAYLOAD, { dataPorVersao });
+
+      const chamadas = enviar.mock.calls.map(([mensagem]) => {
+        const { tokens, data } = mensagem as {
+          tokens: string[];
+          data: Record<string, string>;
+        };
+        return [tokens.length, data];
+      });
+      expect(chamadas).toEqual([
+        [500, COM_LINK],
+        [100, COM_LINK],
+        [1, BASE],
+      ]);
+      expect(new Set(tokensEnviados()).size).toBe(601);
+    });
+
+    it('sem a opção, todos recebem o data do payload, como antes', async () => {
+      await service.sendToUsers(['u-ativo'], PAYLOAD);
+
+      expect(Object.values(dataDosTokens())).toEqual([
+        PAYLOAD.data,
+        PAYLOAD.data,
+        PAYLOAD.data,
+      ]);
+    });
+  });
 });
