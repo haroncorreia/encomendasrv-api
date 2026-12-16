@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
@@ -1577,4 +1578,151 @@ describe('UsuariosService.updatePassword: nova senha igual à atual (card #259)'
       }),
     );
   });
+});
+
+/**
+ * Edição do próprio perfil (`PATCH /usuarios/:id`) por conta que divide
+ * celular/CPF/CNPJ com outra ativa (card #282): a tela de perfil (e os apps
+ * de loja instalados) sempre reenvia o formulário completo, e o admin e a
+ * portaria do condomínio usam, por decisão do cliente, o mesmo CNPJ e o
+ * mesmo celular. A unicidade só pode ser conferida no campo que muda.
+ *
+ * O banco é simulado e responde a toda consulta com uma linha: para a
+ * checagem de unicidade, isso equivale a "outra conta ativa tem esse valor".
+ */
+describe('UsuariosService.update: unicidade só no campo que muda (card #282)', () => {
+  const atual = {
+    uuid: 'uuid-admin',
+    nome: 'Administrador Recanto',
+    email: 'admin@cfrecantoverde.com.br',
+    celular: '68992226858',
+    cpf_cnpj: '23843623000121',
+    rg: '123456',
+    perfil: 'admin',
+    uuid_condominio: null,
+    uuid_unidade: null,
+    aproved_by_uuid_usuario: null,
+  };
+  const ator: JwtPayload = {
+    sub: 'uuid-admin',
+    nome: atual.nome,
+    email: atual.email,
+    perfil: Perfil.ADMIN,
+  };
+
+  let whereNot: jest.Mock;
+  let update: jest.Mock;
+  let service: UsuariosService;
+
+  function montarService(registro: Record<string, unknown>): void {
+    whereNot = jest.fn();
+    update = jest.fn().mockResolvedValue(1);
+    const builder = {
+      where: jest.fn(),
+      whereNot,
+      whereNull: jest.fn(),
+      first: jest.fn().mockResolvedValue(registro),
+      update,
+    };
+    builder.where.mockReturnValue(builder);
+    builder.whereNot.mockReturnValue(builder);
+    builder.whereNull.mockReturnValue(builder);
+    service = new UsuariosService(
+      jest.fn().mockReturnValue(builder) as unknown as Knex,
+      {} as AcessoCondominioService,
+      privacidadeSemMascara,
+    );
+    jest
+      .spyOn(service, 'findOneInterno')
+      .mockResolvedValue(
+        registro as unknown as Awaited<
+          ReturnType<UsuariosService['findOneInterno']>
+        >,
+      );
+  }
+
+  beforeEach(() => montarService(atual));
+
+  it('aceita o payload da tela com os valores atuais, sem conferir unicidade', async () => {
+    await expect(
+      service.update(
+        'uuid-admin',
+        {
+          nome: 'Administrador Recanto Verde',
+          cpf_cnpj: atual.cpf_cnpj,
+          rg: atual.rg,
+          email: atual.email,
+          celular: atual.celular,
+        },
+        'uuid-admin',
+        undefined,
+        ator,
+      ),
+    ).resolves.toBeDefined();
+
+    expect(whereNot).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ nome: 'Administrador Recanto Verde' }),
+    );
+  });
+
+  it('compara normalizado: e-mail com maiúsculas/espaços, celular e CPF/CNPJ gravados com máscara, RG com espaços', async () => {
+    montarService({
+      ...atual,
+      celular: '(68) 99222-6858',
+      cpf_cnpj: '23.843.623/0001-21',
+      rg: ' 123456 ',
+    });
+
+    await expect(
+      service.update(
+        'uuid-admin',
+        {
+          email: ' Admin@CFRecantoVerde.com.br ',
+          celular: '68992226858',
+          cpf_cnpj: '23843623000121',
+          rg: '123456',
+        },
+        'uuid-admin',
+        undefined,
+        ator,
+      ),
+    ).resolves.toBeDefined();
+
+    expect(whereNot).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'email',
+      'outra@cfrecantoverde.com.br',
+      'Este e-mail já está em uso por outro usuário.',
+    ],
+    [
+      'celular',
+      '68999990000',
+      'Este celular já está em uso por outro usuário.',
+    ],
+    [
+      'cpf_cnpj',
+      '11122233344',
+      'Este CPF/CNPJ já está em uso por outro usuário.',
+    ],
+    ['rg', '999999', 'Este RG já está em uso por outro usuário.'],
+  ])(
+    'trocar o %s para o valor de outra conta ativa continua dando 409',
+    async (campo, valor, mensagem) => {
+      const erro = await service
+        .update('uuid-admin', { [campo]: valor }, 'uuid-admin', undefined, ator)
+        .then(
+          () => undefined,
+          (e: Error) => e,
+        );
+
+      expect(erro).toBeInstanceOf(ConflictException);
+      expect(erro?.message).toBe(mensagem);
+      expect(whereNot).toHaveBeenCalledWith({ uuid: 'uuid-admin' });
+      expect(update).not.toHaveBeenCalled();
+    },
+  );
 });

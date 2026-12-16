@@ -1563,4 +1563,191 @@ describe('UsuariosModule (e2e)', () => {
       ).expect(403);
     });
   });
+
+  /**
+   * Card #282: o admin e a portaria do condomínio usam, por decisão do
+   * cliente, o mesmo CNPJ e o mesmo celular, e a tela de perfil (como os apps
+   * de loja instalados) sempre reenvia o formulário completo. A unicidade só
+   * pode ser conferida no campo que muda. O cenário é montado aqui, sem
+   * depender do seed: duas contas com os mesmos dados e uma terceira, com
+   * dados próprios, para o conflito real.
+   */
+  describe('PATCH /usuarios/:id com celular e CPF/CNPJ compartilhados (card #282)', () => {
+    const contasCriadas: string[] = [];
+    let adminA: { uuid: string; email: string };
+    let portariaB: { uuid: string; email: string };
+    let terceira: { celular: string; cpf_cnpj: string; rg: string };
+    let compartilhado: { celular: string; cpf_cnpj: string; rg: string };
+
+    const entrar = async (email: string): Promise<string> =>
+      (
+        await request(app.getHttpServer())
+          .post(`${AUTH_BASE}/sign-in`)
+          .send({ usuario: email, senha: 'Senha@123' })
+          .expect(200)
+      ).body.access_token as string;
+
+    /** O que a `AtualizarPerfilPage` manda: todos os campos do perfil. */
+    const payloadDaTela = async (uuid: string) => {
+      const linha = await knex('usuarios')
+        .where({ uuid })
+        .first('nome', 'email', 'celular', 'cpf_cnpj', 'rg');
+      return {
+        nome: linha.nome as string,
+        cpf_cnpj: linha.cpf_cnpj as string,
+        rg: linha.rg as string,
+        email: linha.email as string,
+        celular: linha.celular as string,
+      };
+    };
+
+    beforeAll(async () => {
+      const sufixo = String(Date.now()).slice(-9);
+      const criar = async (
+        rotulo: string,
+        perfil: 'admin' | 'portaria',
+        digito: string,
+      ) => {
+        const email = `perfil282.${rotulo}.${sufixo}@teste.com`;
+        const res = await auth(
+          superToken,
+          request(app.getHttpServer())
+            .post(BASE_URL)
+            .send({
+              nome: `Perfil Compartilhado ${rotulo}`,
+              email,
+              celular: `6${digito}${sufixo}`,
+              cpf_cnpj: `7${digito}${sufixo}`,
+              senha: 'Senha@123',
+              perfil,
+              unidade: SEED_UNIDADE,
+            }),
+        ).expect(201);
+        contasCriadas.push(res.body.uuid as string);
+        return { uuid: res.body.uuid as string, email };
+      };
+
+      adminA = await criar('admin', 'admin', '1');
+      portariaB = await criar('portaria', 'portaria', '2');
+      const c = await criar('terceira', 'portaria', '3');
+
+      compartilhado = {
+        celular: `681${sufixo}`.slice(0, 11),
+        cpf_cnpj: `238${sufixo}`.slice(0, 11),
+        rg: `RG282${sufixo}`.slice(0, 15),
+      };
+      terceira = {
+        celular: `63${sufixo}`,
+        cpf_cnpj: `73${sufixo}`,
+        rg: `RG283${sufixo}`.slice(0, 15),
+      };
+      // Como o seed faz: insert/update direto, sem a checagem da criação.
+      await knex('usuarios')
+        .whereIn('uuid', [adminA.uuid, portariaB.uuid])
+        .update(compartilhado);
+      await knex('usuarios')
+        .where({ uuid: c.uuid })
+        .update({ rg: terceira.rg });
+    });
+
+    afterAll(async () => {
+      await knex('notificacoes').whereIn('uuid_usuario', contasCriadas).del();
+      await knex('usuarios').whereIn('uuid', contasCriadas).del();
+    });
+
+    it('a conta A salva o payload completo da tela mudando só o nome (200)', async () => {
+      const token = await entrar(adminA.email);
+      const corpo = {
+        ...(await payloadDaTela(adminA.uuid)),
+        nome: 'Perfil Compartilhado Admin Editado',
+      };
+
+      const res = await auth(
+        token,
+        request(app.getHttpServer())
+          .patch(`${BASE_URL}/${adminA.uuid}`)
+          .send(corpo),
+      ).expect(200);
+
+      expect(res.body.nome).toBe('Perfil Compartilhado Admin Editado');
+      expect(res.body.celular).toBe(compartilhado.celular);
+      expect(res.body.cpf_cnpj).toBe(compartilhado.cpf_cnpj);
+    });
+
+    it('a conta B salva o payload da tela sem mudar nada (200)', async () => {
+      const token = await entrar(portariaB.email);
+
+      await auth(
+        token,
+        request(app.getHttpServer())
+          .patch(`${BASE_URL}/${portariaB.uuid}`)
+          .send(await payloadDaTela(portariaB.uuid)),
+      ).expect(200);
+    });
+
+    it('reenviar o próprio celular, CPF/CNPJ, RG ou e-mail isoladamente dá 200', async () => {
+      const token = await entrar(adminA.email);
+      for (const corpo of [
+        { celular: compartilhado.celular },
+        { cpf_cnpj: compartilhado.cpf_cnpj },
+        { rg: compartilhado.rg },
+        { email: adminA.email },
+      ]) {
+        await auth(
+          token,
+          request(app.getHttpServer())
+            .patch(`${BASE_URL}/${adminA.uuid}`)
+            .send(corpo),
+        ).expect(200);
+      }
+    });
+
+    it.each([
+      ['celular', 'Este celular já está em uso por outro usuário.'],
+      ['cpf_cnpj', 'Este CPF/CNPJ já está em uso por outro usuário.'],
+      ['rg', 'Este RG já está em uso por outro usuário.'],
+    ] as const)(
+      'trocar o %s para o de uma terceira conta continua dando 409, sem gravar',
+      async (campo, mensagem) => {
+        const token = await entrar(adminA.email);
+
+        const res = await auth(
+          token,
+          request(app.getHttpServer())
+            .patch(`${BASE_URL}/${adminA.uuid}`)
+            .send({ [campo]: terceira[campo] }),
+        ).expect(409);
+
+        expect(res.body.message).toBe(mensagem);
+        const linha = await knex('usuarios')
+          .where({ uuid: adminA.uuid })
+          .first(campo);
+        expect(linha[campo]).toBe(compartilhado[campo]);
+      },
+    );
+
+    it('trocar o e-mail para o de outra conta continua dando 409', async () => {
+      const token = await entrar(adminA.email);
+
+      const res = await auth(
+        token,
+        request(app.getHttpServer())
+          .patch(`${BASE_URL}/${adminA.uuid}`)
+          .send({ email: portariaB.email }),
+      ).expect(409);
+
+      expect(res.body.message).toBe(
+        'Este e-mail já está em uso por outro usuário.',
+      );
+    });
+
+    it('o morador do seed (dados próprios) segue salvando o payload da tela (regressão)', async () => {
+      await auth(
+        moradorToken,
+        request(app.getHttpServer())
+          .patch(`${BASE_URL}/${moradorUuid}`)
+          .send(await payloadDaTela(moradorUuid)),
+      ).expect(200);
+    });
+  });
 });

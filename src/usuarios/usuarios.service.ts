@@ -45,6 +45,36 @@ const TABLE = 'usuarios';
 const BCRYPT_ROUNDS = 12;
 
 /**
+ * Campos únicos conferidos na edição do próprio perfil, na ordem e com as
+ * mensagens de 409 que os apps já exibem.
+ */
+const CAMPOS_UNICOS_PERFIL = [
+  ['email', 'Este e-mail já está em uso por outro usuário.'],
+  ['celular', 'Este celular já está em uso por outro usuário.'],
+  ['cpf_cnpj', 'Este CPF/CNPJ já está em uso por outro usuário.'],
+  ['rg', 'Este RG já está em uso por outro usuário.'],
+] as const;
+
+type CampoUnicoPerfil = (typeof CAMPOS_UNICOS_PERFIL)[number][0];
+
+/**
+ * Forma de comparação de um campo único: e-mail sem espaços e em minúsculas,
+ * celular e CPF/CNPJ só com dígitos (registros antigos podem ter máscara), RG
+ * sem espaços nas pontas.
+ */
+function normalizarCampoUnico(
+  campo: CampoUnicoPerfil,
+  valor: string | null | undefined,
+): string {
+  const texto = (valor ?? '').trim();
+  if (campo === 'email') return texto.toLowerCase();
+  if (campo === 'celular' || campo === 'cpf_cnpj') {
+    return texto.replace(/\D/g, '');
+  }
+  return texto;
+}
+
+/**
  * Usuário sem as credenciais nem o controle da senha provisória (card #259):
  * as colunas `deve_trocar_senha` e `senha_provisoria_expira_em` não saem em
  * nenhuma resposta, para o formato dos usuários não mudar para os clientes
@@ -930,61 +960,31 @@ export class UsuariosService {
     trx: Knex.Transaction | undefined,
     ator: JwtPayload,
   ): Promise<UsuarioResposta> {
-    await this.findOneInterno(uuid);
+    const atual = await this.findOneInterno(uuid);
 
-    if (dto.email) {
-      const emailEmUso = await this.knex<Usuario>(TABLE)
-        .where({ email: dto.email })
-        .whereNot({ uuid })
-        .whereNull('deleted_at')
-        .first();
-
-      if (emailEmUso) {
-        throw new ConflictException(
-          'Este e-mail já está em uso por outro usuário.',
-        );
+    // A unicidade só é conferida no campo que muda (card #282): a tela de
+    // perfil, inclusive nos apps de loja já instalados, reenvia o formulário
+    // completo, e o admin e a portaria do condomínio usam, por decisão do
+    // cliente, o mesmo CNPJ e o mesmo celular. Reenviar o próprio valor nunca
+    // é conflito; trocar para o de outra conta ativa continua dando 409.
+    for (const [campo, mensagem] of CAMPOS_UNICOS_PERFIL) {
+      const novo = dto[campo];
+      if (
+        !novo ||
+        normalizarCampoUnico(campo, novo) ===
+          normalizarCampoUnico(campo, atual[campo])
+      ) {
+        continue;
       }
-    }
 
-    if (dto.celular) {
-      const celularEmUso = await this.knex<Usuario>(TABLE)
-        .where({ celular: dto.celular })
+      const emUso = await this.knex<Usuario>(TABLE)
+        .where(campo, novo)
         .whereNot({ uuid })
         .whereNull('deleted_at')
         .first();
 
-      if (celularEmUso) {
-        throw new ConflictException(
-          'Este celular já está em uso por outro usuário.',
-        );
-      }
-    }
-
-    if (dto.cpf_cnpj) {
-      const cpfCnpjEmUso = await this.knex<Usuario>(TABLE)
-        .where({ cpf_cnpj: dto.cpf_cnpj })
-        .whereNot({ uuid })
-        .whereNull('deleted_at')
-        .first();
-
-      if (cpfCnpjEmUso) {
-        throw new ConflictException(
-          'Este CPF/CNPJ já está em uso por outro usuário.',
-        );
-      }
-    }
-
-    if (dto.rg) {
-      const rgEmUso = await this.knex<Usuario>(TABLE)
-        .where({ rg: dto.rg })
-        .whereNot({ uuid })
-        .whereNull('deleted_at')
-        .first();
-
-      if (rgEmUso) {
-        throw new ConflictException(
-          'Este RG já está em uso por outro usuário.',
-        );
+      if (emUso) {
+        throw new ConflictException(mensagem);
       }
     }
 
