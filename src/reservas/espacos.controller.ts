@@ -62,7 +62,8 @@ export class EspacosController {
   /**
    * Disponibilidade do espaço na data (spec `reservas-de-espacos`): hoje no
    * condomínio, se a data é reservável e os blocos do dia, sem identificar
-   * outras unidades para o morador.
+   * outras unidades para o morador, salvo no espaço com
+   * `exibir_quem_reservou` ligado (nome e unidade em `reservado_por`).
    */
   @Get(':id/disponibilidade')
   @Roles(Perfil.MORADOR, Perfil.ADMIN, Perfil.SUPER)

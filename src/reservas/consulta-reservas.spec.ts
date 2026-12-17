@@ -5,6 +5,7 @@ import {
   itemDeAgenda,
   itemDoMorador,
   LinhaReservaComRelacoes,
+  quemReservou,
 } from './consulta-reservas';
 import { ModoEspaco } from './enums/modo-espaco.enum';
 import { StatusReserva } from './enums/status-reserva.enum';
@@ -163,5 +164,93 @@ describe('consulta-reservas: reserva feita pela administração', () => {
         }
       },
     );
+  });
+});
+
+/**
+ * Quem reservou, na disponibilidade do espaço com `exibir_quem_reservou`
+ * (change `exibir-quem-reservou-por-espaco`, card #280, tarefa 2.1, design
+ * D2 e D3): o nome completo só de quem ainda é morador ativo da unidade da
+ * reserva, a unidade e se a reserva aguarda aprovação; nada além disso.
+ */
+describe('consulta-reservas: quemReservou', () => {
+  const UNIDADE = { unidade: '0303', quadra: '03', lote: '03' };
+
+  it('morador ativo: nome completo e unidade, sem aguardar aprovação', () => {
+    expect(quemReservou(linha())).toEqual({
+      nome: 'Morador Um',
+      unidade: UNIDADE,
+      aguardando_aprovacao: false,
+    });
+  });
+
+  it.each<[string, Partial<LinhaReservaComRelacoes>]>([
+    ['revogado', { usuario_aproved_at: null }],
+    ['excluído', { usuario_deleted_at: new Date('2031-03-01T12:00:00Z') }],
+    ['que mudou de unidade', { usuario_uuid_unidade: 'unidade-2' }],
+    ['que ficou sem unidade', { usuario_uuid_unidade: null }],
+  ])(
+    'quem reservou %s: nome nulo, só a unidade da reserva',
+    (_rotulo, mudanca) => {
+      expect(quemReservou({ ...linha(), ...mudanca })).toEqual({
+        nome: null,
+        unidade: UNIDADE,
+        aguardando_aprovacao: false,
+      });
+    },
+  );
+
+  it('Reserva aguardando aprovação: pendente traz aguardando_aprovacao verdadeiro, com o nome de quem pediu', () => {
+    expect(
+      quemReservou({ ...linha(), status: StatusReserva.PENDENTE }),
+    ).toEqual({
+      nome: 'Morador Um',
+      unidade: UNIDADE,
+      aguardando_aprovacao: true,
+    });
+  });
+
+  it.each(['admin', 'super'] as const)(
+    'Reserva feita pela administração (%s): o morador em nome de quem foi feita, sem nenhum dado de quem a registrou',
+    (registrador) => {
+      const quem = REGISTRADORES[registrador];
+      const resultado = quemReservou(linha(registrador));
+
+      expect(resultado).toEqual({
+        nome: 'Morador Um',
+        unidade: UNIDADE,
+        aguardando_aprovacao: false,
+      });
+      const json = JSON.stringify(resultado);
+      for (const dado of [quem.uuid, quem.nome, 'Plataforma']) {
+        expect(json).not.toContain(dado);
+      }
+    },
+  );
+
+  it('só nome, unidade e aguardando_aprovacao: sem uuid, e-mail, autoria nem quem registrou ou decidiu', () => {
+    const resultado = quemReservou(linha('admin'));
+
+    expect(Object.keys(resultado).sort()).toEqual([
+      'aguardando_aprovacao',
+      'nome',
+      'unidade',
+    ]);
+    expect(Object.keys(resultado.unidade).sort()).toEqual([
+      'lote',
+      'quadra',
+      'unidade',
+    ]);
+    const json = JSON.stringify(resultado);
+    for (const dado of [
+      'morador-1',
+      'unidade-1',
+      'reserva-1',
+      'espaco-1',
+      'cond-a',
+      'quem@teste.com',
+    ]) {
+      expect(json).not.toContain(dado);
+    }
   });
 });

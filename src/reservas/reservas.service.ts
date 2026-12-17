@@ -30,6 +30,7 @@ import {
   LinhaReservaComRelacoes,
   ordenarPorData,
   periodoDaLinha,
+  quemReservou,
 } from './consulta-reservas';
 import { AgendaQueryDto, LIMITE_PADRAO_AGENDA } from './dto/agenda-query.dto';
 import { CreateReservaEmNomeDeMoradorDto } from './dto/create-reserva-em-nome-de-morador.dto';
@@ -39,13 +40,15 @@ import { StatusReserva, STATUS_ATIVOS } from './enums/status-reserva.enum';
 import { normalizarEspaco, EspacosService } from './espacos.service';
 import { excecaoDaRecusa } from './excecao-recusa';
 import { Bloqueio } from './interfaces/bloqueio.interface';
-import { Espaco } from './interfaces/espaco.interface';
+import { Espaco, EspacoResposta } from './interfaces/espaco.interface';
 import {
   BlocoDisponibilidade,
   Disponibilidade,
   Reserva,
+  ReservadoPor,
   ReservaAgendaItem,
   ReservaMoradorItem,
+  SituacaoBloco,
 } from './interfaces/reserva.interface';
 import { BloqueioRegra } from './regras/bloqueio';
 import {
@@ -166,6 +169,16 @@ interface GravacaoReserva {
 }
 
 /**
+ * Reserva ativa que ocupa o espaço no dia, na disponibilidade: o período, a
+ * unidade e, só no espaço com `exibir_quem_reservou`, quem reservou (change
+ * `exibir-quem-reservou-por-espaco`, design D2).
+ */
+interface Ocupacao extends PeriodoReserva {
+  uuid_unidade: string;
+  reservado_por: ReservadoPor | null;
+}
+
+/**
  * Reservas de espaços (change `reservas-de-espacos`, design D4 e D5, spec
  * `reservas-de-espacos`). As regras ficam em `regras/regras-reserva.ts`; aqui
  * ficam as leituras, a trava e a gravação.
@@ -242,9 +255,51 @@ export class ReservasService {
   }
 
   /**
+   * Reservas ativas do espaço na data (change
+   * `exibir-quem-reservou-por-espaco`, design D2). Com
+   * `exibir_quem_reservou` desligado, a consulta de sempre, sem nada de quem
+   * reservou. Ligado, a da agenda (`consultaReservasComRelacoes`), na ordem
+   * de hora de início e uuid, com `quemReservou`. O espaço já foi conferido
+   * no escopo de quem chama, e as reservas dele são do condomínio dele: o
+   * filtro pelo espaço basta.
+   */
+  private async ocupadasNoDia(
+    espaco: Pick<EspacoResposta, 'uuid' | 'exibir_quem_reservou'>,
+    data: string,
+  ): Promise<Ocupacao[]> {
+    if (!espaco.exibir_quem_reservou) {
+      const linhas = await this.knex<Reserva>(TABELA)
+        .where({ uuid_espaco: espaco.uuid, data })
+        .whereIn('status', STATUS_ATIVOS)
+        .select('data', 'hora_inicio', 'hora_fim', 'uuid_unidade');
+
+      return linhas.map((linha) => ({
+        ...periodoDaLinha(linha),
+        uuid_unidade: linha.uuid_unidade,
+        reservado_por: null,
+      }));
+    }
+
+    const linhas = (await ordenarPorData(
+      consultaReservasComRelacoes(this.knex)
+        .where('r.uuid_espaco', espaco.uuid)
+        .where('r.data', data)
+        .whereIn('r.status', STATUS_ATIVOS),
+    )) as LinhaReservaComRelacoes[];
+
+    return linhas.map((linha) => ({
+      ...periodoDaLinha(linha),
+      uuid_unidade: linha.uuid_unidade,
+      reservado_por: quemReservou(linha),
+    }));
+  }
+
+  /**
    * Disponibilidade do espaço na data, para morador, admin e super: hoje no
    * condomínio, se a data é reservável (e, se não, o motivo) e os blocos do
-   * dia. Ao morador, o bloco ocupado só diz se é da unidade dele.
+   * dia. Ao morador, o bloco ocupado só diz se é da unidade dele; no espaço
+   * com `exibir_quem_reservou`, o bloco ocupado diz também, a todos, o nome e
+   * a unidade de quem reservou (`reservado_por`).
    */
   async disponibilidade(
     uuidEspaco: string,
@@ -270,14 +325,7 @@ export class ReservasService {
         await this.bloqueiosDoEspaco(espaco, data, this.knex),
       );
 
-    const ocupadas = await this.knex<Reserva>(TABELA)
-      .where({ uuid_espaco: espaco.uuid, data })
-      .whereIn('status', STATUS_ATIVOS)
-      .select('data', 'hora_inicio', 'hora_fim', 'uuid_unidade');
-    const periodosOcupados = ocupadas.map((linha) => ({
-      ...periodoDaLinha(linha),
-      uuid_unidade: linha.uuid_unidade,
-    }));
+    const ocupadas = await this.ocupadasNoDia(espaco, data);
 
     const horarios: Array<Pick<PeriodoReserva, 'hora_inicio' | 'hora_fim'>> =
       espaco.modo === ModoEspaco.HORARIO
@@ -288,19 +336,31 @@ export class ReservasService {
 
     const blocos = horarios.map((horario): BlocoDisponibilidade => {
       const periodo: PeriodoReserva = { data, ...horario };
-      const sobre = periodosOcupados.filter((o) => sobrepoe(periodo, o));
+      const sobre = ocupadas.filter((o) => sobrepoe(periodo, o));
+      const situacao: SituacaoBloco = jaComecou(periodo, agora)
+        ? 'passado'
+        : sobre.length > 0
+          ? 'ocupado'
+          : 'livre';
+      // A reserva da unidade de quem chama, só para o morador com unidade.
+      const daMinhaUnidade = morador?.uuid_unidade
+        ? sobre.find((o) => o.uuid_unidade === morador.uuid_unidade)
+        : undefined;
 
       return {
         hora_inicio: periodo.hora_inicio,
         hora_fim: periodo.hora_fim,
-        situacao: jaComecou(periodo, agora)
-          ? 'passado'
-          : sobre.length > 0
-            ? 'ocupado'
-            : 'livre',
-        da_minha_unidade:
-          !!morador?.uuid_unidade &&
-          sobre.some((o) => o.uuid_unidade === morador.uuid_unidade),
+        situacao,
+        da_minha_unidade: daMinhaUnidade !== undefined,
+        // Só o bloco ocupado diz quem reservou. Pela regra de sobreposição há
+        // uma reserva só, salvo reservas de antes de uma mudança nos blocos
+        // (duração, abertura ou modo): aí, ao morador, a da unidade dele (a de
+        // `da_minha_unidade`, para os dois não se contradizerem); aos demais,
+        // a primeira que cobre o bloco, por hora de início e uuid.
+        reservado_por:
+          situacao === 'ocupado'
+            ? (daMinhaUnidade ?? sobre[0]).reservado_por
+            : null,
       };
     });
 

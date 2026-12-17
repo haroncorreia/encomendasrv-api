@@ -81,6 +81,7 @@ export function normalizarEspaco(espaco: Espaco): EspacoResposta {
     ...espaco,
     ativo: Boolean(espaco.ativo),
     requer_aprovacao: Boolean(espaco.requer_aprovacao),
+    exibir_quem_reservou: Boolean(espaco.exibir_quem_reservou),
     hora_abertura: horaCurta(espaco.hora_abertura),
     hora_fechamento: horaCurta(espaco.hora_fechamento),
     taxa_valor: numeroOuNulo(espaco.taxa_valor),
@@ -303,6 +304,7 @@ export class EspacosService {
         nome: dto.nome,
         ativo: dto.ativo ?? true,
         ...config,
+        exibir_quem_reservou: dto.exibir_quem_reservou ?? false,
         capacidade_pessoas: dto.capacidade_pessoas ?? null,
         taxa_valor: dto.taxa_valor ?? null,
         prazo_cancelamento_sem_taxa_dias:
@@ -382,6 +384,12 @@ export class EspacosService {
           ...(dto.nome !== undefined && { nome: dto.nome }),
           ...(dto.ativo !== undefined && { ativo: dto.ativo }),
           ...config,
+          // Não é regra de reserva (fica fora da configuração validada): o
+          // PATCH sem o campo, como o da 1.5.0, mantém a opção gravada.
+          exibir_quem_reservou: novoOuAtual(
+            dto.exibir_quem_reservou,
+            Boolean(atual.exibir_quem_reservou),
+          ),
           ...(dto.capacidade_pessoas !== undefined && {
             capacidade_pessoas: dto.capacidade_pessoas,
           }),

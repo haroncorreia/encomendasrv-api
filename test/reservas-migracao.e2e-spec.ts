@@ -23,6 +23,21 @@ type TabelaNova = keyof typeof SUFIXOS_DAS_TABELAS;
 const SUFIXO_REGISTRADA_POR = '_alter_reservas_add_registrada_por.ts';
 const FK_REGISTRADA_POR = 'reservas_registrada_por_foreign';
 
+/**
+ * Migration da change `exibir-quem-reservou-por-espaco` (card #280, design
+ * D1): `espacos.exibir_quem_reservou`, a opção do espaço de mostrar quem
+ * reservou cada bloco.
+ */
+const SUFIXO_EXIBIR_QUEM_RESERVOU =
+  '_alter_espacos_add_exibir_quem_reservou.ts';
+
+/** Como o `information_schema` descreve `exibir_quem_reservou`. */
+const COLUNA_EXIBIR_QUEM_RESERVOU = {
+  tipo: 'tinyint(1)',
+  nula: 'NO',
+  padrao: '0',
+};
+
 interface ColunaNoBanco {
   coluna: string;
   tipo: string;
@@ -36,15 +51,21 @@ function migracaoDa(tabela: TabelaNova): string | undefined {
   );
 }
 
-function migracaoDoRegistradaPor(): string {
+function migracaoObrigatoria(sufixo: string): string {
   const nome = readdirSync(join(process.cwd(), DIRETORIO_MIGRATIONS)).find(
-    (arquivo) => arquivo.endsWith(SUFIXO_REGISTRADA_POR),
+    (arquivo) => arquivo.endsWith(sufixo),
   );
   if (!nome) {
-    throw new Error(`Migration *${SUFIXO_REGISTRADA_POR} não encontrada.`);
+    throw new Error(`Migration *${sufixo} não encontrada.`);
   }
   return nome;
 }
+
+const migracaoDoRegistradaPor = () =>
+  migracaoObrigatoria(SUFIXO_REGISTRADA_POR);
+
+const migracaoDoExibirQuemReservou = () =>
+  migracaoObrigatoria(SUFIXO_EXIBIR_QUEM_RESERVOU);
 
 /**
  * Tabelas novas de espaços, bloqueios (tarefa 2.1) e reservas (tarefa 3.1)
@@ -114,6 +135,11 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
   async function existe(tabela: string): Promise<boolean> {
     return knex.schema.hasTable(tabela);
   }
+
+  /** A migration consta como aplicada em `knex_migrations`? */
+  const registrada = async (nome: string) =>
+    (await knex('knex_migrations').where({ name: nome }).first('id')) !==
+    undefined;
 
   async function inserirCondominio(rotulo: string): Promise<string> {
     const uuid = randomUUID();
@@ -239,6 +265,8 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
           padrao: 'NULL',
         },
         requer_aprovacao: { tipo: 'tinyint(1)', nula: 'NO', padrao: '0' },
+        // Change `exibir-quem-reservou-por-espaco` (card #280, design D1).
+        exibir_quem_reservou: COLUNA_EXIBIR_QUEM_RESERVOU,
         capacidade_pessoas: {
           tipo: 'int(10) unsigned',
           nula: 'YES',
@@ -392,13 +420,16 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
     const tabelas = Object.keys(SUFIXOS_DAS_TABELAS) as TabelaNova[];
 
     // As tabelas desta change criadas depois destas (reservas, na tarefa
-    // 3.1) dependem delas: o `down` começa pela última migration aplicada. A
-    // coluna `registrada_por` (change `reserva-pela-administracao`) é de
-    // `reservas`: a migration dela sai primeiro e volta com o `latest`.
+    // 3.1) dependem delas: o `down` começa pela última migration aplicada. As
+    // colunas `registrada_por` (change `reserva-pela-administracao`), de
+    // `reservas`, e `exibir_quem_reservou` (change
+    // `exibir-quem-reservou-por-espaco`), de `espacos`, saem primeiro e
+    // voltam com o `latest`: se ficassem registradas, o `latest` recriaria a
+    // tabela sem elas.
     const aplicadas = (await knex('knex_migrations').pluck('name')) as string[];
     const daChange = aplicadas
       .filter((nome) =>
-        /_(create_(espacos|espaco_bloqueios|reservas)_table|alter_reservas_add_registrada_por)\.ts$/.test(
+        /_(create_(espacos|espaco_bloqueios|reservas)_table|alter_reservas_add_registrada_por|alter_espacos_add_exibir_quem_reservou)\.ts$/.test(
           nome,
         ),
       )
@@ -467,10 +498,6 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
 
       return linhas[0];
     }
-
-    const registrada = async (nome: string) =>
-      (await knex('knex_migrations').where({ name: nome }).first('id')) !==
-      undefined;
 
     it('existe a migration', () => {
       expect(migracaoDoRegistradaPor()).toBeDefined();
@@ -561,6 +588,80 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
       await knex.migrate.latest();
       expect((await colunas('reservas')).registrada_por).toBeDefined();
       expect(await fkDoRegistradaPor()).toBeDefined();
+    });
+  });
+
+  /**
+   * `espacos.exibir_quem_reservou` (change `exibir-quem-reservou-por-espaco`,
+   * card #280, tarefa 1.1, design D1): a opção do espaço de mostrar quem
+   * reservou cada bloco. Aditiva: os espaços que já existem e o INSERT da API
+   * 1.5.0, que não envia a coluna, ficam com a opção desligada; idempotente,
+   * como as migrations da F1.
+   */
+  describe('exibir_quem_reservou (mostrar quem reservou)', () => {
+    const opcaoDo = (uuid: string) =>
+      knex('espacos').where({ uuid }).first('exibir_quem_reservou');
+
+    it('existe a migration', () => {
+      expect(migracaoDoExibirQuemReservou()).toBeDefined();
+    });
+
+    it('BOOLEAN (TINYINT(1)) NOT NULL com padrão false', async () => {
+      expect((await colunas('espacos')).exibir_quem_reservou).toEqual(
+        COLUNA_EXIBIR_QUEM_RESERVOU,
+      );
+    });
+
+    it('o espaço gravado antes da migration e o INSERT da API 1.5.0 ficam com false; o down remove a coluna, e o latest a recria', async () => {
+      const nome = migracaoDoExibirQuemReservou();
+      const condominio = await inserirCondominio('exibir_quem_reservou');
+
+      await knex.migrate.down({ name: nome });
+      expect(await colunas('espacos')).not.toHaveProperty(
+        'exibir_quem_reservou',
+      );
+      expect(await registrada(nome)).toBe(false);
+
+      // Espaço gravado pela API 1.5.0, que não conhece a coluna.
+      const antes = await inserirEspaco(condominio, 'Espaço antes da opção');
+
+      await knex.migrate.latest();
+
+      expect(await registrada(nome)).toBe(true);
+      expect(await opcaoDo(antes)).toEqual({ exibir_quem_reservou: 0 });
+
+      // A 1.5.0 continua no ar durante o deploy: o INSERT dela, sem a
+      // coluna, recebe o padrão.
+      const depois = await inserirEspaco(condominio, 'Espaço depois da opção');
+      expect(await opcaoDo(depois)).toEqual({ exibir_quem_reservou: 0 });
+    });
+
+    it('retomada: com a coluna já criada e a migration sem registro, o latest só a registra', async () => {
+      const nome = migracaoDoExibirQuemReservou();
+      // Estado de uma execução que caiu entre o DDL e o registro.
+      await knex('knex_migrations').where({ name: nome }).del();
+
+      await knex.migrate.latest();
+
+      expect(await registrada(nome)).toBe(true);
+      expect((await colunas('espacos')).exibir_quem_reservou).toEqual(
+        COLUNA_EXIBIR_QUEM_RESERVOU,
+      );
+    });
+
+    it('rollback interrompido: sem a coluna, o down não falha', async () => {
+      const nome = migracaoDoExibirQuemReservou();
+      await knex.schema.alterTable('espacos', (table) => {
+        table.dropColumn('exibir_quem_reservou');
+      });
+
+      await knex.migrate.down({ name: nome });
+      expect(await registrada(nome)).toBe(false);
+
+      await knex.migrate.latest();
+      expect((await colunas('espacos')).exibir_quem_reservou).toEqual(
+        COLUNA_EXIBIR_QUEM_RESERVOU,
+      );
     });
   });
 });

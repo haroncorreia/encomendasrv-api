@@ -136,8 +136,29 @@ export interface ReservaMoradorItem {
 export type SituacaoBloco = 'livre' | 'ocupado' | 'passado';
 
 /**
+ * Quem reservou um bloco ocupado, na disponibilidade de um espaço com
+ * `exibir_quem_reservou` ligado (change `exibir-quem-reservou-por-espaco`,
+ * design D3): só o nome e a unidade. Nunca o uuid, o e-mail, o celular nem o
+ * CPF/CNPJ de quem reservou, a autoria do registro ou quem o registrou ou
+ * decidiu. Na reserva feita pela administração, é o morador em nome de quem
+ * ela foi feita.
+ */
+export interface ReservadoPor {
+  /**
+   * Nome completo, como cadastrado. Nulo quando quem reservou foi revogado,
+   * excluído ou não é mais morador da unidade da reserva: aí, só a unidade.
+   */
+  nome: string | null;
+  /** A unidade da reserva. */
+  unidade: { unidade: string; quadra: string | null; lote: string | null };
+  /** A reserva está `pendente`, aguardando a aprovação da administração. */
+  aguardando_aprovacao: boolean;
+}
+
+/**
  * Bloco do dia na disponibilidade. No `dia_inteiro`, um bloco só, com as
- * horas nulas. Não identifica a unidade nem o morador de quem ocupa.
+ * horas nulas. Só identifica quem ocupa no espaço com `exibir_quem_reservou`
+ * ligado (`reservado_por`).
  */
 export interface BlocoDisponibilidade {
   hora_inicio: string | null;
@@ -146,6 +167,16 @@ export interface BlocoDisponibilidade {
   situacao: SituacaoBloco;
   /** Ocupado por reserva ativa da unidade de quem chama (só morador). */
   da_minha_unidade: boolean;
+  /**
+   * Quem reservou o bloco `ocupado`, para morador, admin e super, só no
+   * espaço com `exibir_quem_reservou` ligado (change
+   * `exibir-quem-reservou-por-espaco`, design D2): ao morador, o da reserva
+   * da unidade dele, se houver (a de `da_minha_unidade`); senão, e para
+   * admin e super, o da primeira reserva ativa que cobre o bloco, por hora
+   * de início e uuid. Nulo nos blocos `livre` e `passado` e em todos os
+   * blocos do espaço com a opção desligada.
+   */
+  reservado_por: ReservadoPor | null;
 }
 
 /** Resposta de `GET /reservas/espacos/:id/disponibilidade?data=`. */

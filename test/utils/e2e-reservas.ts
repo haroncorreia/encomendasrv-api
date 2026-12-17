@@ -165,9 +165,11 @@ export async function inserirReservaE2E(
      * API grava.
      */
     registradaPor?: string;
+    /** Uuid fixo, para controlar a ordem de desempate pelo uuid. */
+    uuid?: string;
   },
 ): Promise<string> {
-  const uuid = randomUUID();
+  const uuid = dados.uuid ?? randomUUID();
 
   await knex('reservas').insert({
     uuid,

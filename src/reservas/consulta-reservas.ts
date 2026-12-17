@@ -4,10 +4,11 @@ import { NOME_PLATAFORMA } from '../common/privacidade/privacidade.constants';
 import { DataHoraLocal, dataDoBanco } from '../common/tempo/hora-local';
 import { Perfil } from '../usuarios/enums/perfil.enum';
 import { ModoEspaco } from './enums/modo-espaco.enum';
-import { STATUS_ATIVOS } from './enums/status-reserva.enum';
+import { StatusReserva, STATUS_ATIVOS } from './enums/status-reserva.enum';
 import {
   PessoaResumo,
   Reserva,
+  ReservadoPor,
   ReservaAgendaItem,
   ReservaMoradorItem,
   SituacaoMorador,
@@ -111,6 +112,27 @@ function situacaoDoMorador(linha: LinhaReservaComRelacoes): SituacaoMorador {
     return 'outra_unidade';
   }
   return 'ativo';
+}
+
+/**
+ * Quem reservou, como a disponibilidade de um espaço com
+ * `exibir_quem_reservou` o mostra (change `exibir-quem-reservou-por-espaco`,
+ * design D2 e D3): o nome só enquanto quem reservou é morador ativo da
+ * unidade da reserva (`situacaoDoMorador`), a unidade e se a reserva está
+ * pendente. Montado campo a campo, sem espalhar a linha: nada de uuid,
+ * e-mail, autoria nem de quem registrou ou decidiu. Na reserva feita pela
+ * administração, `uuid_usuario` já é o morador.
+ */
+export function quemReservou(linha: LinhaReservaComRelacoes): ReservadoPor {
+  return {
+    nome: situacaoDoMorador(linha) === 'ativo' ? linha.usuario_nome : null,
+    unidade: {
+      unidade: linha.unidade_codigo,
+      quadra: linha.unidade_quadra,
+      lote: linha.unidade_lote,
+    },
+    aguardando_aprovacao: linha.status === StatusReserva.PENDENTE,
+  };
 }
 
 /** Item da agenda do admin (e dos conflitos de um bloqueio). */

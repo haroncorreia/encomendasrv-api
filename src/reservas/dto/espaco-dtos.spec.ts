@@ -62,6 +62,20 @@ describe('DTOs de espaços', () => {
       }).toEqual({ requer_aprovacao: false, ativo: true });
     });
 
+    it('Quem reservou oculto por padrão: sem exibir_quem_reservou (payload da 1.5.0), vale false', async () => {
+      const dto = await validar(CreateEspacoDto, quadra);
+      expect(dto.exibir_quem_reservou).toBe(false);
+    });
+
+    it.each([true, false])(
+      'exibir_quem_reservou %s é aceito',
+      async (valor) => {
+        await expect(
+          validar(CreateEspacoDto, { ...quadra, exibir_quem_reservou: valor }),
+        ).resolves.toMatchObject({ exibir_quem_reservou: valor });
+      },
+    );
+
     it('nome com espaços nas pontas é gravado aparado', async () => {
       await expect(
         validar(CreateEspacoDto, { ...quadra, nome: '  Salão de festas  ' }),
@@ -175,6 +189,16 @@ describe('DTOs de espaços', () => {
         'O campo ativo deve ser verdadeiro ou falso.',
       ],
       [
+        'mostrar quem reservou não booleano',
+        { exibir_quem_reservou: 'sim' },
+        'O campo exibir_quem_reservou deve ser verdadeiro ou falso.',
+      ],
+      [
+        'mostrar quem reservou nulo',
+        { exibir_quem_reservou: null },
+        'O campo exibir_quem_reservou deve ser verdadeiro ou falso.',
+      ],
+      [
         'capacidade zero',
         { capacidade_pessoas: 0 },
         'A capacidade deve ser um número inteiro de 1 a 99999 pessoas.',
@@ -227,10 +251,12 @@ describe('DTOs de espaços', () => {
       const dto = await validar(UpdateEspacoDto, {});
       expect({
         requer_aprovacao: dto.requer_aprovacao,
+        exibir_quem_reservou: dto.exibir_quem_reservou,
         ativo: dto.ativo,
         nome: dto.nome,
       }).toEqual({
         requer_aprovacao: undefined,
+        exibir_quem_reservou: undefined,
         ativo: undefined,
         nome: undefined,
       });
@@ -241,6 +267,15 @@ describe('DTOs de espaços', () => {
         validar(UpdateEspacoDto, { ativo: false }),
       ).resolves.toMatchObject({ ativo: false });
     });
+
+    it.each([true, false])(
+      'Admin liga ou desliga a opção: { exibir_quem_reservou: %s } é aceito',
+      async (valor) => {
+        await expect(
+          validar(UpdateEspacoDto, { exibir_quem_reservou: valor }),
+        ).resolves.toMatchObject({ exibir_quem_reservou: valor });
+      },
+    );
 
     it('informativo nulo é aceito, para limpar o campo', async () => {
       await expect(
@@ -259,6 +294,16 @@ describe('DTOs de espaços', () => {
         'ativo nulo',
         { ativo: null },
         'O campo ativo deve ser verdadeiro ou falso.',
+      ],
+      [
+        'mostrar quem reservou não booleano',
+        { exibir_quem_reservou: 'sim' },
+        'O campo exibir_quem_reservou deve ser verdadeiro ou falso.',
+      ],
+      [
+        'mostrar quem reservou nulo',
+        { exibir_quem_reservou: null },
+        'O campo exibir_quem_reservou deve ser verdadeiro ou falso.',
       ],
       [
         'limite zero',

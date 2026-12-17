@@ -22,6 +22,8 @@ export interface Espaco {
   limite_valor: number | null;
   quem_pode_reservar: QuemPodeReservar | null;
   requer_aprovacao: boolean | number;
+  /** Change `exibir-quem-reservou-por-espaco` (card #280, design D1). */
+  exibir_quem_reservou: boolean | number;
   capacidade_pessoas: number | null;
   taxa_valor: string | number | null;
   prazo_cancelamento_sem_taxa_dias: number | null;
@@ -50,6 +52,12 @@ export interface EspacoResposta {
   limite_valor: number | null;
   quem_pode_reservar: QuemPodeReservar | null;
   requer_aprovacao: boolean;
+  /**
+   * A disponibilidade mostra o nome e a unidade de quem reservou cada bloco
+   * ocupado (change `exibir-quem-reservou-por-espaco`, design D1). Desligada
+   * por padrão; só tem efeito nos modos `horario` e `dia_inteiro`.
+   */
+  exibir_quem_reservou: boolean;
   capacidade_pessoas: number | null;
   /** Número com até duas casas, ou nulo. */
   taxa_valor: number | null;

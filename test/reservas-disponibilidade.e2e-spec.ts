@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -8,9 +9,11 @@ import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { Relogio } from '../src/common/tempo/relogio';
 import { KNEX_CONNECTION } from '../src/database/database.constants';
+import { PushService } from '../src/push/push.service';
 import {
   criarFixtureDoisCondominios,
   FixtureDoisCondominios,
+  inserirUnidadeFixture,
   inserirUsuarioFixture,
   removerFixtureDoisCondominios,
   tokenDoUsuarioFixture,
@@ -47,13 +50,31 @@ const CAMPOS_BLOCO = [
   'hora_fim',
   'situacao',
   'da_minha_unidade',
+  // Change `exibir-quem-reservou-por-espaco` (card #280).
+  'reservado_por',
 ];
+
+const MENSAGEM_403_OUTRO_CONDOMINIO =
+  'Seu perfil não possui permissão para acessar espaços de outro condomínio.';
+
+interface UnidadeDoBloco {
+  unidade: string;
+  quadra: string | null;
+  lote: string | null;
+}
+
+interface ReservadoPor {
+  nome: string | null;
+  unidade: UnidadeDoBloco;
+  aguardando_aprovacao: boolean;
+}
 
 interface Bloco {
   hora_inicio: string | null;
   hora_fim: string | null;
   situacao: 'livre' | 'ocupado' | 'passado';
   da_minha_unidade: boolean;
+  reservado_por: ReservadoPor | null;
 }
 
 /**
@@ -67,6 +88,8 @@ describe('Reservas: disponibilidade (e2e)', () => {
   let fx: FixtureDoisCondominios;
   const registro = novoRegistroReservas();
   const fotos: FotoModuloReservas[] = [];
+  /** A reserva pela administração avisa o morador; o push é simulado. */
+  const push = { sendToUser: jest.fn(), sendToUsers: jest.fn() };
   let agora = AGORA_PADRAO;
 
   let moradorU1: string;
@@ -91,6 +114,8 @@ describe('Reservas: disponibilidade (e2e)', () => {
     })
       .overrideProvider(Relogio)
       .useValue({ agora: () => agora })
+      .overrideProvider(PushService)
+      .useValue(push)
       .compile();
 
     app = moduleFixture.createNestApplication();
@@ -260,12 +285,14 @@ describe('Reservas: disponibilidade (e2e)', () => {
       hora_fim: '07:00',
       situacao: 'livre',
       da_minha_unidade: false,
+      reservado_por: null,
     });
     expect(blocoDas(blocos, '08:00')).toEqual({
       hora_inicio: '08:00',
       hora_fim: '09:00',
       situacao: 'ocupado',
       da_minha_unidade: false,
+      reservado_por: null,
     });
     expect(blocoDas(blocos, '09:00')).toMatchObject({
       situacao: 'ocupado',
@@ -273,6 +300,9 @@ describe('Reservas: disponibilidade (e2e)', () => {
     });
     // A reserva cancelada não ocupa o bloco.
     expect(blocoDas(blocos, '10:00')?.situacao).toBe('livre');
+    // Com `exibir_quem_reservou` desligado, nenhum bloco diz quem reservou,
+    // nem o da própria unidade (opção desligada, spec "Opção desligada").
+    expect(blocos.map((b) => b.reservado_por)).toEqual(blocos.map(() => null));
 
     const texto = JSON.stringify(res.body);
     expect(texto).not.toContain(fx.condominioB.outraUnidade.uuid);
@@ -395,6 +425,9 @@ describe('Reservas: disponibilidade (e2e)', () => {
     expect(blocoDas(res.body.blocos as Bloco[], '08:00')).toMatchObject({
       situacao: 'ocupado',
       da_minha_unidade: false,
+      // Opção desligada: nem o admin recebe quem reservou aqui (a agenda
+      // dele já mostra).
+      reservado_por: null,
     });
   });
 
@@ -402,9 +435,7 @@ describe('Reservas: disponibilidade (e2e)', () => {
     const res = await consultar(moradorU1, quadraA, '?data=2031-03-11').expect(
       403,
     );
-    expect(res.body.message).toBe(
-      'Seu perfil não possui permissão para acessar espaços de outro condomínio.',
-    );
+    expect(res.body.message).toBe(MENSAGEM_403_OUTRO_CONDOMINIO);
   });
 
   it('portaria: 403', async () => {
@@ -433,5 +464,434 @@ describe('Reservas: disponibilidade (e2e)', () => {
     } finally {
       await definirModuloReservas(knex, fx.condominioB.uuid, true);
     }
+  });
+
+  /**
+   * Quem reservou (change `exibir-quem-reservou-por-espaco`, card #280,
+   * tarefas 2.2 e 2.3, design D2 e D3, specs `reservas-de-espacos` e
+   * `isolamento-multitenant-reservas`): no espaço com `exibir_quem_reservou`
+   * ligado, o bloco ocupado traz o nome e a unidade de quem reservou, para
+   * morador, admin e super do condomínio do espaço, e nada além disso.
+   */
+  describe('espaço com exibir_quem_reservou ligado', () => {
+    let quadraVisivel: string;
+    let quadraAprovacao: string;
+    let salaoVisivel: string;
+    let unidadeU1: UnidadeDoBloco;
+    let unidadeU2: UnidadeDoBloco;
+    /** Documento e contato de quem reservou, que nunca saem na resposta. */
+    let documentoU2: { cpf_cnpj: string; celular: string };
+    let mudouDeUnidade: UsuarioFixture;
+    /** Morador de uma terceira unidade, sem reserva nos blocos do teste. */
+    let moradorU3: string;
+
+    const unidadeDoBanco = (uuid: string): Promise<UnidadeDoBloco> =>
+      knex('unidades')
+        .where({ uuid })
+        .first<UnidadeDoBloco>('unidade', 'quadra', 'lote');
+
+    /** `reservado_por` da unidade 2 (`moradorU2`, ativo). */
+    const doU2 = (aguardandoAprovacao = false): ReservadoPor => ({
+      nome: moradorU2.nome,
+      unidade: unidadeU2,
+      aguardando_aprovacao: aguardandoAprovacao,
+    });
+
+    /** Reserva do condomínio B gravada direto no banco (`confirmada` sem status). */
+    type ReservaDoTeste = [
+      espaco: string,
+      unidade: string,
+      quem: { uuid: string },
+      data: string,
+      inicio: string | null,
+      fim: string | null,
+      status?: string,
+      uuid?: string,
+    ];
+
+    beforeAll(async () => {
+      const u1 = fx.condominioB.unidade.uuid;
+      const u2 = fx.condominioB.outraUnidade.uuid;
+      unidadeU1 = await unidadeDoBanco(u1);
+      unidadeU2 = await unidadeDoBanco(u2);
+      documentoU2 = await knex('usuarios')
+        .where({ uuid: moradorU2.uuid })
+        .first('cpf_cnpj', 'celular');
+
+      quadraVisivel = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: 'Disp quadra visível',
+        exibir_quem_reservou: true,
+      });
+      quadraAprovacao = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: 'Disp quadra visível com aprovação',
+        requer_aprovacao: true,
+        exibir_quem_reservou: true,
+      });
+      salaoVisivel = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: 'Disp salão visível',
+        modo: 'dia_inteiro',
+        hora_abertura: null,
+        hora_fechamento: null,
+        duracao_bloco_minutos: null,
+        antecedencia_min_dias: 2,
+        antecedencia_max_dias: 150,
+        limite_tipo: 'reservas_ativas',
+        quem_pode_reservar: 'proprietario_e_locatario',
+        exibir_quem_reservou: true,
+      });
+
+      // Hoje é da unidade 1; reservou quando era da unidade 2.
+      mudouDeUnidade = await inserirUsuarioFixture(knex, fx, {
+        perfil: 'morador',
+        condominio: fx.condominioB,
+        aprovado: true,
+        rotulo: 'dispMudou',
+      });
+
+      const unidade3 = await inserirUnidadeFixture(knex, fx, {
+        condominio: fx.condominioB,
+        codigo: 'MTB3',
+      });
+      const usuarioU3 = await inserirUsuarioFixture(knex, fx, {
+        perfil: 'morador',
+        condominio: fx.condominioB,
+        aprovado: true,
+        rotulo: 'dispU3',
+      });
+      await knex('usuarios')
+        .where({ uuid: usuarioU3.uuid })
+        .update({ uuid_unidade: unidade3.uuid });
+      moradorU3 = tokenDoUsuarioFixture(
+        app.get(JwtService),
+        app.get(ConfigService),
+        usuarioU3,
+      );
+
+      const amanha = '2031-03-11';
+      const hoje = '2031-03-10';
+      // Uuids novos a cada execução (sem chave repetida se o banco não for
+      // recriado), ordenados: o menor vai para a reserva que começa depois.
+      const [uuidMenor, uuidMaior] = [randomUUID(), randomUUID()].sort();
+      const reservas: ReservaDoTeste[] = [
+        // Amanhã: 08:00 da unidade 2; 09:00 da unidade 1 (a de quem
+        // consulta); 10:00 cancelada; 11:00 do revogado; 12:00 de quem mudou
+        // de unidade; 13:00 do excluído.
+        [quadraVisivel, u2, moradorU2, amanha, '08:00', '09:00'],
+        [quadraVisivel, u1, fx.b.moradorAtivo, amanha, '09:00', '10:00'],
+        [quadraVisivel, u2, moradorU2, amanha, '10:00', '11:00', 'cancelada'],
+        [quadraVisivel, u1, fx.b.moradorRevogado, amanha, '11:00', '12:00'],
+        [quadraVisivel, u2, mudouDeUnidade, amanha, '12:00', '13:00'],
+        [quadraVisivel, u1, fx.b.excluido, amanha, '13:00', '14:00'],
+        // Duas de 30 minutos no bloco das 14:00 (de quando o bloco era
+        // menor), gravadas fora de ordem e com o uuid ao contrário da hora:
+        // para admin, super e morador de outra unidade, vale a que começa
+        // antes, não a de menor uuid; para o morador da unidade 1, a dela.
+        [
+          quadraVisivel,
+          u1,
+          fx.b.moradorAtivo,
+          amanha,
+          '14:30',
+          '15:00',
+          'confirmada',
+          uuidMenor,
+        ],
+        [
+          quadraVisivel,
+          u2,
+          moradorU2,
+          amanha,
+          '14:00',
+          '14:30',
+          'confirmada',
+          uuidMaior,
+        ],
+        // Hoje (10:00 no condomínio): 08:00, já passado, e 11:00.
+        [quadraVisivel, u2, moradorU2, hoje, '08:00', '09:00'],
+        [quadraVisivel, u2, moradorU2, hoje, '11:00', '12:00'],
+        [quadraAprovacao, u2, moradorU2, amanha, '08:00', '09:00', 'pendente'],
+        [salaoVisivel, u2, moradorU2, '2031-04-05', null, null],
+      ];
+
+      for (const linha of reservas) {
+        const [espaco, unidade, quem, data, inicio, fim, status, uuid] = linha;
+        await inserirReservaE2E(knex, registro, {
+          uuidCondominio: fx.condominioB.uuid,
+          uuidEspaco: espaco,
+          uuidUnidade: unidade,
+          uuidUsuario: quem.uuid,
+          data,
+          horaInicio: inicio,
+          horaFim: fim,
+          status,
+          uuid,
+        });
+      }
+    });
+
+    it('Quadra com a opção ligada: o morador de outra unidade recebe o nome e a unidade de quem reservou, sem aguardar aprovação', async () => {
+      const res = await consultar(
+        moradorU1,
+        quadraVisivel,
+        '?data=2031-03-11',
+      ).expect(200);
+
+      expect(Object.keys(res.body as object).sort()).toEqual(
+        [...CAMPOS_DISPONIBILIDADE].sort(),
+      );
+      const blocos = res.body.blocos as Bloco[];
+      for (const bloco of blocos) {
+        expect(Object.keys(bloco).sort()).toEqual([...CAMPOS_BLOCO].sort());
+      }
+      expect(blocoDas(blocos, '08:00')).toEqual({
+        hora_inicio: '08:00',
+        hora_fim: '09:00',
+        situacao: 'ocupado',
+        da_minha_unidade: false,
+        reservado_por: doU2(),
+      });
+      // O da própria unidade também diz quem reservou.
+      expect(blocoDas(blocos, '09:00')).toEqual({
+        hora_inicio: '09:00',
+        hora_fim: '10:00',
+        situacao: 'ocupado',
+        da_minha_unidade: true,
+        reservado_por: {
+          nome: fx.b.moradorAtivo.nome,
+          unidade: unidadeU1,
+          aguardando_aprovacao: false,
+        },
+      });
+      // A cancelada não ocupa, e o bloco livre não diz nada.
+      expect(blocoDas(blocos, '10:00')).toMatchObject({
+        situacao: 'livre',
+        reservado_por: null,
+      });
+      expect(blocoDas(blocos, '06:00')).toMatchObject({
+        situacao: 'livre',
+        reservado_por: null,
+      });
+    });
+
+    it('o texto da resposta não traz e-mail, celular, CPF, uuid de quem reservou, uuid da unidade nem autoria', async () => {
+      const res = await consultar(
+        moradorU1,
+        quadraVisivel,
+        '?data=2031-03-11',
+      ).expect(200);
+
+      const texto = JSON.stringify(res.body);
+      expect(texto).toContain(moradorU2.nome);
+      for (const dado of [
+        moradorU2.uuid,
+        moradorU2.email,
+        documentoU2.cpf_cnpj,
+        documentoU2.celular,
+        fx.condominioB.outraUnidade.uuid,
+        // `created_by` das reservas gravadas pelos testes.
+        'e2e-reservas',
+      ]) {
+        expect(texto).not.toContain(dado);
+      }
+    });
+
+    it('Bloco já passado: reservado_por nulo; o ocupado de mais tarde no mesmo dia diz quem reservou', async () => {
+      const res = await consultar(
+        moradorU1,
+        quadraVisivel,
+        '?data=2031-03-10',
+      ).expect(200);
+      const blocos = res.body.blocos as Bloco[];
+
+      expect(blocoDas(blocos, '08:00')).toMatchObject({
+        situacao: 'passado',
+        reservado_por: null,
+      });
+      expect(blocoDas(blocos, '11:00')).toMatchObject({ situacao: 'ocupado' });
+      expect(blocoDas(blocos, '11:00')?.reservado_por).toEqual(doU2());
+      expect(blocoDas(blocos, '12:00')).toMatchObject({
+        situacao: 'livre',
+        reservado_por: null,
+      });
+    });
+
+    it('Reserva aguardando aprovação: a pendente traz o nome e a unidade de quem pediu, com aguardando_aprovacao verdadeiro', async () => {
+      const res = await consultar(
+        moradorU1,
+        quadraAprovacao,
+        '?data=2031-03-11',
+      ).expect(200);
+      const bloco = blocoDas(res.body.blocos as Bloco[], '08:00');
+
+      expect(bloco?.situacao).toBe('ocupado');
+      expect(bloco?.reservado_por).toEqual(doU2(true));
+    });
+
+    it.each<[string, string, () => UnidadeDoBloco, () => string]>([
+      [
+        'foi revogado',
+        '11:00',
+        () => unidadeU1,
+        () => fx.b.moradorRevogado.nome,
+      ],
+      ['mudou de unidade', '12:00', () => unidadeU2, () => mudouDeUnidade.nome],
+      ['foi excluído', '13:00', () => unidadeU1, () => fx.b.excluido.nome],
+    ])(
+      'Quem reservou %s: reservado_por traz só a unidade da reserva, com nome nulo',
+      async (_rotulo, hora, unidade, nome) => {
+        const res = await consultar(
+          moradorU1,
+          quadraVisivel,
+          '?data=2031-03-11',
+        ).expect(200);
+        const bloco = blocoDas(res.body.blocos as Bloco[], hora);
+
+        expect(bloco?.situacao).toBe('ocupado');
+        expect(bloco?.reservado_por).toEqual({
+          nome: null,
+          unidade: unidade(),
+          aguardando_aprovacao: false,
+        });
+        expect(JSON.stringify(res.body)).not.toContain(nome());
+      },
+    );
+
+    it('Reserva feita pela administração: mostra o morador em nome de quem foi feita, sem o nome nem o contato do admin', async () => {
+      await request(app.getHttpServer())
+        .post('/reservas/em-nome-de-morador')
+        .set('Authorization', `Bearer ${fx.tokens.adminB}`)
+        .send({
+          uuid_morador: moradorU2.uuid,
+          uuid_espaco: quadraVisivel,
+          data: '2031-03-12',
+          hora_inicio: '08:00',
+        })
+        .expect(201);
+
+      const res = await consultar(
+        moradorU1,
+        quadraVisivel,
+        '?data=2031-03-12',
+      ).expect(200);
+
+      expect(blocoDas(res.body.blocos as Bloco[], '08:00')).toMatchObject({
+        situacao: 'ocupado',
+      });
+      expect(
+        blocoDas(res.body.blocos as Bloco[], '08:00')?.reservado_por,
+      ).toEqual(doU2());
+      const texto = JSON.stringify(res.body);
+      for (const dado of [fx.b.admin.nome, fx.b.admin.email, fx.b.admin.uuid]) {
+        expect(texto).not.toContain(dado);
+      }
+    });
+
+    it('modo dia_inteiro com a opção ligada: o bloco único traz quem reservou', async () => {
+      const res = await consultar(
+        moradorU1,
+        salaoVisivel,
+        '?data=2031-04-05',
+      ).expect(200);
+
+      expect(res.body.blocos).toEqual([
+        {
+          hora_inicio: null,
+          hora_fim: null,
+          situacao: 'ocupado',
+          da_minha_unidade: false,
+          reservado_por: doU2(),
+        },
+      ]);
+    });
+
+    it.each<[string, () => string]>([
+      ['admin', () => fx.tokens.adminB],
+      ['super', () => fx.tokens.super],
+    ])('%s recebe o mesmo reservado_por', async (_rotulo, token) => {
+      const res = await consultar(
+        token(),
+        quadraVisivel,
+        '?data=2031-03-11',
+      ).expect(200);
+      const blocos = res.body.blocos as Bloco[];
+
+      expect(blocoDas(blocos, '08:00')).toEqual({
+        hora_inicio: '08:00',
+        hora_fim: '09:00',
+        situacao: 'ocupado',
+        da_minha_unidade: false,
+        reservado_por: doU2(),
+      });
+      // Duas reservas no bloco das 14:00: vale a primeira, por hora de
+      // início (design D2).
+      expect(blocoDas(blocos, '14:00')?.reservado_por).toEqual(doU2());
+    });
+
+    it('Duas reservas no mesmo bloco: o morador da unidade de uma delas vê a da própria unidade, a mesma de da_minha_unidade', async () => {
+      const res = await consultar(
+        moradorU1,
+        quadraVisivel,
+        '?data=2031-03-11',
+      ).expect(200);
+
+      // A da unidade 2 começa antes (14:00), mas a da unidade de quem
+      // consulta (14:30) é a que o bloco mostra.
+      expect(blocoDas(res.body.blocos as Bloco[], '14:00')).toEqual({
+        hora_inicio: '14:00',
+        hora_fim: '15:00',
+        situacao: 'ocupado',
+        da_minha_unidade: true,
+        reservado_por: {
+          nome: fx.b.moradorAtivo.nome,
+          unidade: unidadeU1,
+          aguardando_aprovacao: false,
+        },
+      });
+    });
+
+    it('Duas reservas no mesmo bloco: o morador de uma unidade sem reserva nele vê a que começa antes', async () => {
+      const res = await consultar(
+        moradorU3,
+        quadraVisivel,
+        '?data=2031-03-11',
+      ).expect(200);
+
+      expect(blocoDas(res.body.blocos as Bloco[], '14:00')).toEqual({
+        hora_inicio: '14:00',
+        hora_fim: '15:00',
+        situacao: 'ocupado',
+        da_minha_unidade: false,
+        reservado_por: doU2(),
+      });
+    });
+
+    it.each<[string, () => string]>([
+      ['morador do condomínio A', () => fx.tokens.moradorA],
+      ['admin do condomínio A', () => fx.tokens.adminA],
+    ])(
+      'Espaço de outro condomínio: o %s recebe a mesma recusa de hoje, sem nenhum dado de quem reservou',
+      async (_rotulo, token) => {
+        const res = await consultar(
+          token(),
+          quadraVisivel,
+          '?data=2031-03-11',
+        ).expect(403);
+
+        expect(res.body.message).toBe(MENSAGEM_403_OUTRO_CONDOMINIO);
+        const texto = JSON.stringify(res.body);
+        for (const dado of [
+          moradorU2.nome,
+          fx.b.moradorAtivo.nome,
+          unidadeU1.unidade,
+          unidadeU2.unidade,
+          'reservado_por',
+        ]) {
+          expect(texto).not.toContain(dado);
+        }
+      },
+    );
   });
 });

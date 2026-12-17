@@ -35,6 +35,8 @@ const MENSAGEM_403_OUTRO =
 const MENSAGEM_409_NOME = 'Já existe um espaço com este nome no condomínio.';
 const MENSAGEM_400_SUPER_SEM_CONDOMINIO =
   'Informe o condomínio (uuid_condominio).';
+const MENSAGEM_400_EXIBIR_QUEM_RESERVOU =
+  'O campo exibir_quem_reservou deve ser verdadeiro ou falso.';
 
 /** Campos do espaço para todos os perfis. */
 const CAMPOS_ESPACO = [
@@ -52,6 +54,8 @@ const CAMPOS_ESPACO = [
   'limite_valor',
   'quem_pode_reservar',
   'requer_aprovacao',
+  // Change `exibir-quem-reservou-por-espaco` (card #280).
+  'exibir_quem_reservou',
   'capacidade_pessoas',
   'taxa_valor',
   'prazo_cancelamento_sem_taxa_dias',
@@ -116,6 +120,20 @@ describe('Reservas: espaços (e2e)', () => {
     quem_pode_reservar: 'proprietario',
     ...extra,
   });
+
+  /**
+   * Corpo completo que o web 1.5.0 envia (`NovoEspacoInput` da tag v1.5.0):
+   * todos os campos que ele conhece, sem `exibir_quem_reservou`.
+   */
+  const corpoDoWeb150 = (rotulo: string) =>
+    quadra(rotulo, {
+      ativo: true,
+      requer_aprovacao: false,
+      capacidade_pessoas: 4,
+      taxa_valor: null,
+      prazo_cancelamento_sem_taxa_dias: null,
+      observacoes: null,
+    });
 
   const registrar = (res: request.Response) => {
     const uuid = (res.body as { uuid?: string }).uuid;
@@ -197,6 +215,7 @@ describe('Reservas: espaços (e2e)', () => {
         uuid_condominio: fx.condominioB.uuid,
         ativo: true,
         requer_aprovacao: false,
+        exibir_quem_reservou: false,
         taxa_valor: 25.5,
         prazo_cancelamento_sem_taxa_dias: null,
         created_by: fx.b.admin.email,
@@ -205,6 +224,7 @@ describe('Reservas: espaços (e2e)', () => {
         uuid_condominio: fx.condominioB.uuid,
         hora_abertura: '06:00:00',
         requer_aprovacao: 0,
+        exibir_quem_reservou: 0,
       });
       expect(await auditoriaDe(res.body.uuid as string)).toEqual([
         {
@@ -213,6 +233,57 @@ describe('Reservas: espaços (e2e)', () => {
           description: `Espaço criado. (uuid: ${res.body.uuid})`,
         },
       ]);
+    });
+
+    it('Quem reservou oculto por padrão: o corpo completo do web 1.5.0, sem exibir_quem_reservou, continua 201 com a opção desligada', async () => {
+      const res = registrar(
+        await criar(fx.tokens.adminB, corpoDoWeb150('Web 1.5.0')).expect(201),
+      );
+
+      expect(res.body).toMatchObject({ exibir_quem_reservou: false });
+      expect(await espacoNoBanco(res.body.uuid as string)).toMatchObject({
+        exibir_quem_reservou: 0,
+      });
+    });
+
+    it('Admin cria a quadra mostrando quem reservou: 201 com a opção ligada', async () => {
+      const res = registrar(
+        await criar(
+          fx.tokens.adminB,
+          quadra('Quadra visível', { exibir_quem_reservou: true }),
+        ).expect(201),
+      );
+
+      expect(res.body).toMatchObject({ exibir_quem_reservou: true });
+      expect(await espacoNoBanco(res.body.uuid as string)).toMatchObject({
+        exibir_quem_reservou: 1,
+      });
+    });
+
+    it('espaço de uso livre aceita a opção (sem efeito, porque não tem blocos)', async () => {
+      const res = registrar(
+        await criar(fx.tokens.adminB, {
+          nome: nomeNovo('Academia visível'),
+          modo: 'livre',
+          exibir_quem_reservou: true,
+        }).expect(201),
+      );
+
+      expect(res.body).toMatchObject({
+        modo: 'livre',
+        exibir_quem_reservou: true,
+      });
+    });
+
+    it('Valor inválido: exibir_quem_reservou "sim" dá 400 sem gravar nada', async () => {
+      const corpo = quadra('Opção inválida', { exibir_quem_reservou: 'sim' });
+
+      const res = await criar(fx.tokens.adminB, corpo).expect(400);
+
+      expect(res.body.message).toEqual([MENSAGEM_400_EXIBIR_QUEM_RESERVOU]);
+      expect(
+        await knex('espacos').where({ nome: corpo.nome }).first(),
+      ).toBeUndefined();
     });
 
     it('Salão de dia inteiro: o horário enviado é ignorado (gravado nulo)', async () => {
@@ -398,6 +469,96 @@ describe('Reservas: espaços (e2e)', () => {
       });
     });
 
+    describe('exibir_quem_reservou', () => {
+      let visivel: string;
+
+      beforeAll(async () => {
+        visivel = await inserirEspacoE2E(knex, registro, {
+          uuidCondominio: fx.condominioB.uuid,
+          nome: nomeNovo('Quadra para ligar'),
+        });
+      });
+
+      const opcaoNoBanco = async (uuid: string) =>
+        (await espacoNoBanco(uuid)).exibir_quem_reservou as number;
+
+      it('Admin liga a opção: 200 com a opção ligada; um PATCH seguinte sem o campo não a altera', async () => {
+        const ligou = await alterar(fx.tokens.adminB, visivel, {
+          exibir_quem_reservou: true,
+        }).expect(200);
+        expect(ligou.body).toMatchObject({
+          uuid: visivel,
+          exibir_quem_reservou: true,
+        });
+        expect(await opcaoNoBanco(visivel)).toBe(1);
+
+        // PATCH como o do web 1.5.0: só os campos que ele conhece.
+        const outro = await alterar(fx.tokens.adminB, visivel, {
+          observacoes: 'Sem mexer na opção.',
+          requer_aprovacao: false,
+          ativo: true,
+        }).expect(200);
+        expect(outro.body).toMatchObject({
+          observacoes: 'Sem mexer na opção.',
+          exibir_quem_reservou: true,
+        });
+        expect(await opcaoNoBanco(visivel)).toBe(1);
+      });
+
+      it('Admin desliga a opção: 200 com a opção desligada', async () => {
+        await alterar(fx.tokens.adminB, visivel, {
+          exibir_quem_reservou: true,
+        }).expect(200);
+
+        const res = await alterar(fx.tokens.adminB, visivel, {
+          exibir_quem_reservou: false,
+        }).expect(200);
+
+        expect(res.body).toMatchObject({ exibir_quem_reservou: false });
+        expect(await opcaoNoBanco(visivel)).toBe(0);
+      });
+
+      it('super liga a opção em espaço de qualquer condomínio: 200', async () => {
+        const res = await alterar(fx.tokens.super, visivel, {
+          exibir_quem_reservou: true,
+        }).expect(200);
+
+        expect(res.body).toMatchObject({ exibir_quem_reservou: true });
+        expect(await opcaoNoBanco(visivel)).toBe(1);
+      });
+
+      it('Valor inválido: "sim" dá 400 sem gravar nada', async () => {
+        const antes = await espacoNoBanco(visivel);
+
+        const res = await alterar(fx.tokens.adminB, visivel, {
+          exibir_quem_reservou: 'sim',
+        }).expect(400);
+
+        expect(res.body.message).toEqual([MENSAGEM_400_EXIBIR_QUEM_RESERVOU]);
+        expect(await espacoNoBanco(visivel)).toEqual(antes);
+      });
+
+      it.each<[string, () => string]>([
+        ['morador', () => moradorBToken],
+        ['portaria', () => fx.tokens.portariaB],
+        ['admin de outro condomínio', () => fx.tokens.adminA],
+      ])(
+        '%s tenta ligar a opção: 403 sem gravar nada',
+        async (_rotulo, token) => {
+          await alterar(fx.tokens.adminB, visivel, {
+            exibir_quem_reservou: false,
+          }).expect(200);
+          const antes = await espacoNoBanco(visivel);
+
+          await alterar(token(), visivel, {
+            exibir_quem_reservou: true,
+          }).expect(403);
+
+          expect(await espacoNoBanco(visivel)).toEqual(antes);
+        },
+      );
+    });
+
     it('o PATCH valida o estado final: mínimo acima do máximo gravado dá 400', async () => {
       await alterar(fx.tokens.adminB, espacoB, {
         antecedencia_max_dias: 30,
@@ -514,6 +675,24 @@ describe('Reservas: espaços (e2e)', () => {
         ),
       );
       expect(Object.keys(lista[0]).sort()).toEqual([...CAMPOS_ESPACO].sort());
+    });
+
+    it('a listagem do morador traz exibir_quem_reservou como booleano', async () => {
+      const visivel = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: 'AAA Visível',
+        exibir_quem_reservou: true,
+      });
+
+      const res = await listar(moradorBToken).expect(200);
+      const lista = res.body as EspacoResposta[];
+
+      expect(lista.find((e) => e.uuid === visivel)).toMatchObject({
+        exibir_quem_reservou: true,
+      });
+      expect(lista.find((e) => e.uuid === ativo)).toMatchObject({
+        exibir_quem_reservou: false,
+      });
     });
 
     it('Dois condomínios: o admin vê ativos e inativos do próprio, e nenhum do outro', async () => {
