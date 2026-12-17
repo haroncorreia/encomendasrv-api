@@ -19,6 +19,8 @@ import {
   SEM_CONDOMINIO,
 } from '../common/tenant/escopo-condominio.service';
 import { KNEX_CONNECTION } from '../database/database.constants';
+import { excecaoModuloInativo } from '../modulos/modulo-ativo.guard';
+import { ModulosService } from '../modulos/modulos.service';
 import { Perfil } from '../usuarios/enums/perfil.enum';
 import { VinculoMorador } from '../usuarios/enums/vinculo-morador.enum';
 import {
@@ -30,6 +32,7 @@ import {
   periodoDaLinha,
 } from './consulta-reservas';
 import { AgendaQueryDto, LIMITE_PADRAO_AGENDA } from './dto/agenda-query.dto';
+import { CreateReservaEmNomeDeMoradorDto } from './dto/create-reserva-em-nome-de-morador.dto';
 import { CreateReservaDto } from './dto/create-reserva.dto';
 import { ModoEspaco } from './enums/modo-espaco.enum';
 import { StatusReserva, STATUS_ATIVOS } from './enums/status-reserva.enum';
@@ -50,6 +53,7 @@ import {
   blocosDoDia,
   jaComecou,
   jaTerminou,
+  PedidoReserva,
   PeriodoReserva,
   recusaDeBloqueio,
   recusaDeDias,
@@ -97,8 +101,9 @@ export type Decisao =
   | { status: StatusReserva.RECUSADA; motivo: string };
 
 /**
- * Resultado de cancelar, aprovar ou recusar: a reserva como quem chama a vê,
- * a linha gravada e o nome do espaço (para o aviso ao morador).
+ * Resultado de cancelar, aprovar, recusar ou reservar pela administração: a
+ * reserva como quem chama a vê, a linha gravada e o nome do espaço (para o
+ * aviso ao morador).
  */
 export interface ReservaAlterada<T> {
   resposta: T;
@@ -113,6 +118,54 @@ const MENSAGEM_400_SEM_UNIDADE =
   'Seu cadastro não tem unidade vinculada. Procure a administração do condomínio.';
 
 /**
+ * Respostas sobre o morador escolhido na reserva pela administração (change
+ * `reserva-pela-administracao`, design D4).
+ */
+const MENSAGEM_404_MORADOR = 'Morador não encontrado.';
+
+const MENSAGEM_403_MORADOR_OUTRO_CONDOMINIO =
+  'Seu perfil não possui permissão para reservar em nome de morador de outro condomínio.';
+
+const MENSAGEM_400_NAO_MORADOR = 'O usuário escolhido não é morador.';
+
+const MENSAGEM_400_MORADOR_NAO_APROVADO =
+  'O morador não está com o acesso aprovado.';
+
+const MENSAGEM_400_MORADOR_SEM_UNIDADE = 'O morador não tem unidade vinculada.';
+
+/**
+ * Morador dono da reserva: quem reserva para a própria unidade, ou o
+ * escolhido pela administração. As regras usam o vínculo e a unidade dele.
+ */
+interface MoradorDaReserva {
+  uuid: string;
+  uuid_unidade: string;
+  vinculo: VinculoMorador | null;
+}
+
+/** Usuário escolhido pela administração, como lido do banco. */
+interface UsuarioEscolhido {
+  uuid: string;
+  perfil: Perfil;
+  aproved_at: Date | null;
+  deleted_at: Date | null;
+  uuid_condominio: string | null;
+  uuid_unidade: string | null;
+  vinculo: VinculoMorador | null;
+}
+
+/**
+ * Como a reserva é gravada: `autor` é o e-mail de quem chama, e
+ * `registradaPor`, o uuid de quem registra a reserva pela administração
+ * (design D2 e D5): com ele, a reserva nasce `confirmada`, decidida por quem
+ * a registrou, agora, mesmo no espaço com aprovação.
+ */
+interface GravacaoReserva {
+  autor: string;
+  registradaPor?: string;
+}
+
+/**
  * Reservas de espaços (change `reservas-de-espacos`, design D4 e D5, spec
  * `reservas-de-espacos`). As regras ficam em `regras/regras-reserva.ts`; aqui
  * ficam as leituras, a trava e a gravação.
@@ -124,6 +177,7 @@ export class ReservasService {
     private readonly escopoCondominio: EscopoCondominioService,
     private readonly espacos: EspacosService,
     private readonly tempo: TempoCondominioService,
+    private readonly modulos: ModulosService,
   ) {}
 
   /** Bloqueios que podem cobrir a data no espaço (gerais e do espaço). */
@@ -568,41 +622,33 @@ export class ReservasService {
   }
 
   /**
-   * Cria a reserva do morador para a própria unidade (design D4):
-   * 1. trava a linha do espaço, como primeira leitura da transação: as
-   *    reservas do mesmo espaço ficam em fila, e cada uma lê as anteriores
-   *    já gravadas;
-   * 2. lê o morador, os bloqueios e as reservas ativas, sem trava;
-   * 3. aplica as regras (`avaliarPedido`) e grava `confirmada`, ou
-   *    `pendente` no espaço com aprovação.
+   * Núcleo da criação, o mesmo para toda reserva (change
+   * `reserva-pela-administracao`, design D3): recebe o espaço já travado
+   * pela primeira leitura da transação e o morador dono da reserva; lê os
+   * bloqueios e as reservas ativas, sem trava, aplica as regras
+   * (`avaliarPedido`) para o vínculo e a unidade desse morador e grava. A
+   * do morador nasce `confirmada`, ou `pendente` no espaço com aprovação; a
+   * da administração, sempre `confirmada` (`GravacaoReserva`). Devolve o
+   * uuid gravado e o "agora" do condomínio.
    */
-  async criar(
-    dto: CreateReservaDto,
-    user: JwtPayload,
+  private async gravarNoEspacoTravado(
+    espaco: Espaco,
+    morador: MoradorDaReserva,
+    pedido: PedidoReserva,
+    gravacao: GravacaoReserva,
     trx: Knex.Transaction,
-  ): Promise<ReservaMoradorItem> {
-    const espaco = await this.espacos.alvoNoEscopo(dto.uuid_espaco, user, trx, {
-      travar: true,
-      mensagem403: MENSAGEM_403_USAR_ESPACO,
-    });
-
-    const morador = await this.moradorDe(user, trx);
-
-    if (!morador.uuid_unidade) {
-      throw new BadRequestException(MENSAGEM_400_SEM_UNIDADE);
-    }
-
+  ): Promise<{ uuid: string; agora: DataHoraLocal }> {
     const agora = await this.tempo.agoraNo(espaco.uuid_condominio, trx);
     const resultado = avaliarPedido({
       espaco: normalizarEspaco(espaco),
-      pedido: { data: dto.data, hora_inicio: dto.hora_inicio },
+      pedido: { data: pedido.data, hora_inicio: pedido.hora_inicio },
       vinculo: morador.vinculo,
       agora,
-      bloqueios: await this.bloqueiosDoEspaco(espaco, dto.data, trx),
+      bloqueios: await this.bloqueiosDoEspaco(espaco, pedido.data, trx),
       ocupadasNoDia: await this.periodosAtivos(
         trx<Reserva>(TABELA).where({
           uuid_espaco: espaco.uuid,
-          data: dto.data,
+          data: pedido.data,
         }),
       ),
       // Só as que ainda podem contar no limite: de hoje em diante.
@@ -626,14 +672,158 @@ export class ReservasService {
       uuid_condominio: espaco.uuid_condominio,
       uuid_espaco: espaco.uuid,
       uuid_unidade: morador.uuid_unidade,
-      uuid_usuario: user.sub,
+      uuid_usuario: morador.uuid,
       ...resultado.periodo,
-      status: espaco.requer_aprovacao
-        ? StatusReserva.PENDENTE
-        : StatusReserva.CONFIRMADA,
-      created_by: user.email,
-      updated_by: user.email,
+      ...(gravacao.registradaPor
+        ? {
+            status: StatusReserva.CONFIRMADA,
+            registrada_por: gravacao.registradaPor,
+            decidida_por: gravacao.registradaPor,
+            decidida_em: new Date(),
+          }
+        : {
+            status: espaco.requer_aprovacao
+              ? StatusReserva.PENDENTE
+              : StatusReserva.CONFIRMADA,
+          }),
+      created_by: gravacao.autor,
+      updated_by: gravacao.autor,
     });
+
+    return { uuid, agora };
+  }
+
+  /**
+   * O morador escolhido pela administração, lido sem trava e sem filtro de
+   * exclusão, para distinguir os casos (design D4). O condomínio de
+   * referência é o do espaço, também para o `super`. O 403 de outro
+   * condomínio vem logo depois do 404: de quem é de outro condomínio não se
+   * revela o perfil, a aprovação nem a unidade (spec
+   * `isolamento-multitenant-reservas`).
+   */
+  private async moradorEscolhido(
+    uuid: string,
+    espaco: Pick<Espaco, 'uuid_condominio'>,
+    trx: Knex.Transaction,
+  ): Promise<MoradorDaReserva> {
+    const usuario = await trx('usuarios')
+      .where({ uuid })
+      .first<
+        UsuarioEscolhido | undefined
+      >('uuid', 'perfil', 'aproved_at', 'deleted_at', 'uuid_condominio', 'uuid_unidade', 'vinculo');
+
+    if (!usuario || usuario.deleted_at !== null) {
+      throw new NotFoundException(MENSAGEM_404_MORADOR);
+    }
+    if (usuario.uuid_condominio !== espaco.uuid_condominio) {
+      throw new ForbiddenException(MENSAGEM_403_MORADOR_OUTRO_CONDOMINIO);
+    }
+    if (usuario.perfil !== Perfil.MORADOR) {
+      throw new BadRequestException(MENSAGEM_400_NAO_MORADOR);
+    }
+    if (usuario.aproved_at === null) {
+      throw new BadRequestException(MENSAGEM_400_MORADOR_NAO_APROVADO);
+    }
+    if (!usuario.uuid_unidade) {
+      throw new BadRequestException(MENSAGEM_400_MORADOR_SEM_UNIDADE);
+    }
+
+    return {
+      uuid: usuario.uuid,
+      uuid_unidade: usuario.uuid_unidade,
+      vinculo: usuario.vinculo,
+    };
+  }
+
+  /**
+   * Reserva feita pela administração (admin ou super) em nome de um morador
+   * (change `reserva-pela-administracao`, design D3 a D5), nesta ordem:
+   * 1. trava a linha do espaço, como primeira leitura da transação: a mesma
+   *    fila das reservas do morador. O admin com espaço de outro condomínio
+   *    recebe 403;
+   * 2. confere o módulo `reservas` no condomínio do espaço, na transação: o
+   *    `ModuloAtivoGuard` deixa o `super` passar sempre, mas ele não reserva
+   *    nem avisa morador de condomínio com Reservas desligado. Desligado, a
+   *    mesma recusa do guard (403 `MODULO_INATIVO`), para todos;
+   * 3. lê o morador escolhido, sem trava, e o valida (`moradorEscolhido`);
+   * 4. o núcleo (`gravarNoEspacoTravado`) aplica as regras do morador e
+   *    grava `confirmada`, registrada e decidida por quem chama.
+   * Devolve a reserva como a agenda a mostra, a linha gravada e o nome do
+   * espaço, para a auditoria e o aviso.
+   */
+  async criarEmNomeDeMorador(
+    dto: CreateReservaEmNomeDeMoradorDto,
+    user: JwtPayload,
+    trx: Knex.Transaction,
+  ): Promise<ReservaAlterada<ReservaAgendaItem>> {
+    const espaco = await this.espacos.alvoNoEscopo(dto.uuid_espaco, user, trx, {
+      travar: true,
+      mensagem403: MENSAGEM_403_USAR_ESPACO,
+    });
+
+    if (
+      !(await this.modulos.estaAtivo(espaco.uuid_condominio, 'reservas', trx))
+    ) {
+      throw excecaoModuloInativo('reservas');
+    }
+
+    const morador = await this.moradorEscolhido(dto.uuid_morador, espaco, trx);
+
+    const { uuid, agora } = await this.gravarNoEspacoTravado(
+      espaco,
+      morador,
+      dto,
+      { autor: user.email, registradaPor: user.sub },
+      trx,
+    );
+
+    return {
+      resposta: (await this.resposta(
+        uuid,
+        user,
+        agora,
+        trx,
+      )) as ReservaAgendaItem,
+      reserva: (await trx<Reserva>(TABELA).where({ uuid }).first())!,
+      espacoNome: espaco.nome,
+    };
+  }
+
+  /**
+   * Cria a reserva do morador para a própria unidade (design D4):
+   * 1. trava a linha do espaço, como primeira leitura da transação: as
+   *    reservas do mesmo espaço ficam em fila, e cada uma lê as anteriores
+   *    já gravadas;
+   * 2. lê o morador, sem trava;
+   * 3. o núcleo (`gravarNoEspacoTravado`) aplica as regras e grava.
+   */
+  async criar(
+    dto: CreateReservaDto,
+    user: JwtPayload,
+    trx: Knex.Transaction,
+  ): Promise<ReservaMoradorItem> {
+    const espaco = await this.espacos.alvoNoEscopo(dto.uuid_espaco, user, trx, {
+      travar: true,
+      mensagem403: MENSAGEM_403_USAR_ESPACO,
+    });
+
+    const morador = await this.moradorDe(user, trx);
+
+    if (!morador.uuid_unidade) {
+      throw new BadRequestException(MENSAGEM_400_SEM_UNIDADE);
+    }
+
+    const { uuid, agora } = await this.gravarNoEspacoTravado(
+      espaco,
+      {
+        uuid: user.sub,
+        uuid_unidade: morador.uuid_unidade,
+        vinculo: morador.vinculo,
+      },
+      dto,
+      { autor: user.email },
+      trx,
+    );
 
     return this.itemDoMorador(uuid, user, agora, trx);
   }

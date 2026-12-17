@@ -3,6 +3,7 @@ import { AuditoriaModule } from '../auditoria/auditoria.module';
 import { PrivacidadeModule } from '../common/privacidade/privacidade.module';
 import { Relogio } from '../common/tempo/relogio';
 import { EscopoCondominioService } from '../common/tenant/escopo-condominio.service';
+import { ModulosModule } from '../modulos/modulos.module';
 import { NotificacoesModule } from '../notificacoes/notificacoes.module';
 import { PushModule } from '../push/push.module';
 import { AvisosReservaService } from './avisos-reserva.service';
@@ -17,10 +18,18 @@ import { TempoCondominioService } from './tempo-condominio.service';
 /**
  * Reservas de espaços comuns (change `reservas-de-espacos`, card #271): o
  * módulo opcional `reservas` do catálogo. Todas as rotas têm
- * `@RequerModulo('reservas')`.
+ * `@RequerModulo('reservas')`. O `ModulosModule` dá o `ModulosService` à
+ * reserva pela administração, que confere o módulo no condomínio do espaço
+ * também para o `super` (o guard o deixa passar).
  */
 @Module({
-  imports: [AuditoriaModule, PrivacidadeModule, NotificacoesModule, PushModule],
+  imports: [
+    AuditoriaModule,
+    PrivacidadeModule,
+    NotificacoesModule,
+    PushModule,
+    ModulosModule,
+  ],
   controllers: [EspacosController, BloqueiosController, ReservasController],
   providers: [
     EspacosService,

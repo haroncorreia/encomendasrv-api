@@ -15,6 +15,14 @@ const SUFIXOS_DAS_TABELAS = {
 
 type TabelaNova = keyof typeof SUFIXOS_DAS_TABELAS;
 
+/**
+ * Migration da change `reserva-pela-administracao` (card #281, design D2):
+ * `reservas.registrada_por`, quem registrou a reserva feita pela
+ * administração em nome do morador.
+ */
+const SUFIXO_REGISTRADA_POR = '_alter_reservas_add_registrada_por.ts';
+const FK_REGISTRADA_POR = 'reservas_registrada_por_foreign';
+
 interface ColunaNoBanco {
   coluna: string;
   tipo: string;
@@ -26,6 +34,16 @@ function migracaoDa(tabela: TabelaNova): string | undefined {
   return readdirSync(join(process.cwd(), DIRETORIO_MIGRATIONS)).find(
     (arquivo) => arquivo.endsWith(SUFIXOS_DAS_TABELAS[tabela]),
   );
+}
+
+function migracaoDoRegistradaPor(): string {
+  const nome = readdirSync(join(process.cwd(), DIRETORIO_MIGRATIONS)).find(
+    (arquivo) => arquivo.endsWith(SUFIXO_REGISTRADA_POR),
+  );
+  if (!nome) {
+    throw new Error(`Migration *${SUFIXO_REGISTRADA_POR} não encontrada.`);
+  }
+  return nome;
 }
 
 /**
@@ -331,6 +349,8 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
         cancelada_em: { tipo: 'timestamp', nula: 'YES', padrao: 'NULL' },
         decidida_por: { tipo: 'varchar(36)', nula: 'YES', padrao: 'NULL' },
         decidida_em: { tipo: 'timestamp', nula: 'YES', padrao: 'NULL' },
+        // Change `reserva-pela-administracao` (card #281, design D2).
+        registrada_por: { tipo: 'varchar(36)', nula: 'YES', padrao: 'NULL' },
         created_at: {
           tipo: 'timestamp',
           nula: 'NO',
@@ -363,6 +383,7 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
         uuid_usuario: 'usuarios.uuid',
         cancelada_por: 'usuarios.uuid',
         decidida_por: 'usuarios.uuid',
+        registrada_por: 'usuarios.uuid',
       });
     });
   });
@@ -371,11 +392,15 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
     const tabelas = Object.keys(SUFIXOS_DAS_TABELAS) as TabelaNova[];
 
     // As tabelas desta change criadas depois destas (reservas, na tarefa
-    // 3.1) dependem delas: o `down` começa pela última migration aplicada.
+    // 3.1) dependem delas: o `down` começa pela última migration aplicada. A
+    // coluna `registrada_por` (change `reserva-pela-administracao`) é de
+    // `reservas`: a migration dela sai primeiro e volta com o `latest`.
     const aplicadas = (await knex('knex_migrations').pluck('name')) as string[];
     const daChange = aplicadas
       .filter((nome) =>
-        /_create_(espacos|espaco_bloqueios|reservas)_table\.ts$/.test(nome),
+        /_(create_(espacos|espaco_bloqueios|reservas)_table|alter_reservas_add_registrada_por)\.ts$/.test(
+          nome,
+        ),
       )
       .sort()
       .reverse();
@@ -411,5 +436,131 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
         await knex(tabela).insert(doBanco);
       }
     }
+  });
+
+  /**
+   * `reservas.registrada_por` (change `reserva-pela-administracao`, card
+   * #281, tarefa 1.1, design D2): quem registrou a reserva feita pela
+   * administração. Aditiva: nula nas reservas que já existem e nas do
+   * próprio morador; idempotente, como as migrations da F1.
+   */
+  describe('registrada_por (reserva pela administração)', () => {
+    /** Regras da FK de `registrada_por`, ou `undefined` sem ela. */
+    async function fkDoRegistradaPor(): Promise<
+      { alvo: string; atualizar: string; excluir: string } | undefined
+    > {
+      const [linhas] = (await knex.raw(
+        `SELECT CONCAT(k.REFERENCED_TABLE_NAME, '.', k.REFERENCED_COLUMN_NAME) AS alvo,
+                r.UPDATE_RULE AS atualizar, r.DELETE_RULE AS excluir
+           FROM information_schema.REFERENTIAL_CONSTRAINTS r
+           JOIN information_schema.KEY_COLUMN_USAGE k
+             ON k.CONSTRAINT_SCHEMA = r.CONSTRAINT_SCHEMA
+            AND k.CONSTRAINT_NAME = r.CONSTRAINT_NAME
+            AND k.TABLE_NAME = r.TABLE_NAME
+          WHERE r.CONSTRAINT_SCHEMA = DATABASE() AND r.TABLE_NAME = ?
+            AND r.CONSTRAINT_NAME = ?`,
+        ['reservas', FK_REGISTRADA_POR],
+      )) as [
+        Array<{ alvo: string; atualizar: string; excluir: string }>,
+        unknown,
+      ];
+
+      return linhas[0];
+    }
+
+    const registrada = async (nome: string) =>
+      (await knex('knex_migrations').where({ name: nome }).first('id')) !==
+      undefined;
+
+    it('existe a migration', () => {
+      expect(migracaoDoRegistradaPor()).toBeDefined();
+    });
+
+    it('VARCHAR(36) nula, sem padrão, com FK para usuarios.uuid (ON UPDATE CASCADE, ON DELETE RESTRICT)', async () => {
+      expect((await colunas('reservas')).registrada_por).toEqual({
+        tipo: 'varchar(36)',
+        nula: 'YES',
+        padrao: 'NULL',
+      });
+      expect(await fkDoRegistradaPor()).toEqual({
+        alvo: 'usuarios.uuid',
+        atualizar: 'CASCADE',
+        excluir: 'RESTRICT',
+      });
+    });
+
+    it('a reserva que já existia antes da migration fica com registrada_por nulo; o down remove a FK e a coluna, e o latest as recria', async () => {
+      const nome = migracaoDoRegistradaPor();
+      const condominio = await inserirCondominio('registrada_por');
+      const espaco = await inserirEspaco(condominio, 'Espaço registrada_por');
+      const unidade = await knex('unidades')
+        .where({ uuid_condominio: condominioSeed })
+        .first<{ uuid: string }>('uuid');
+      const usuario = await knex('usuarios')
+        .where({ uuid_condominio: condominioSeed })
+        .first<{ uuid: string }>('uuid');
+
+      await knex.migrate.down({ name: nome });
+      expect(await colunas('reservas')).not.toHaveProperty('registrada_por');
+      expect(await fkDoRegistradaPor()).toBeUndefined();
+
+      // Reserva gravada pela API 1.5.0, que não conhece a coluna.
+      const uuid = randomUUID();
+      await knex('reservas').insert({
+        uuid,
+        uuid_condominio: condominio,
+        uuid_espaco: espaco,
+        uuid_unidade: unidade.uuid,
+        uuid_usuario: usuario.uuid,
+        data: '2031-03-11',
+        hora_inicio: '08:00',
+        hora_fim: '09:00',
+        status: 'confirmada',
+        created_by: 'e2e-migracao',
+        updated_by: 'e2e-migracao',
+      });
+
+      await knex.migrate.latest();
+
+      expect(
+        await knex('reservas').where({ uuid }).first('registrada_por'),
+      ).toEqual({ registrada_por: null });
+      expect(await fkDoRegistradaPor()).toMatchObject({
+        alvo: 'usuarios.uuid',
+      });
+      expect(await registrada(nome)).toBe(true);
+    });
+
+    it('retomada: com a coluna já criada e sem a FK, o latest cria só a FK', async () => {
+      const nome = migracaoDoRegistradaPor();
+      // Estado de uma execução que caiu entre a coluna e a FK.
+      await knex.schema.alterTable('reservas', (table) => {
+        table.dropForeign(['registrada_por'], FK_REGISTRADA_POR);
+      });
+      await knex('knex_migrations').where({ name: nome }).del();
+
+      await knex.migrate.latest();
+
+      expect(await fkDoRegistradaPor()).toEqual({
+        alvo: 'usuarios.uuid',
+        atualizar: 'CASCADE',
+        excluir: 'RESTRICT',
+      });
+      expect(await registrada(nome)).toBe(true);
+    });
+
+    it('rollback interrompido: sem a FK, o down remove a coluna sem falhar', async () => {
+      const nome = migracaoDoRegistradaPor();
+      await knex.schema.alterTable('reservas', (table) => {
+        table.dropForeign(['registrada_por'], FK_REGISTRADA_POR);
+      });
+
+      await knex.migrate.down({ name: nome });
+      expect(await colunas('reservas')).not.toHaveProperty('registrada_por');
+
+      await knex.migrate.latest();
+      expect((await colunas('reservas')).registrada_por).toBeDefined();
+      expect(await fkDoRegistradaPor()).toBeDefined();
+    });
   });
 });

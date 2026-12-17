@@ -48,6 +48,8 @@ describe('Reservas: concorrência (e2e)', () => {
 
   /** Um morador por unidade, nas unidades `unidades[i]`. */
   const tokens: string[] = [];
+  /** Uuid do morador de `tokens[i]`. */
+  const moradores: string[] = [];
   const unidades: UnidadeFixture[] = [];
   /** Segundo morador da primeira unidade. */
   let mesmaUnidade: string;
@@ -57,6 +59,13 @@ describe('Reservas: concorrência (e2e)', () => {
   const reservar = (token: string, corpo: object) =>
     request(app.getHttpServer())
       .post('/reservas')
+      .set('Authorization', `Bearer ${token}`)
+      .send(corpo);
+
+  /** Reserva pela administração (change `reserva-pela-administracao`). */
+  const reservarEmNome = (token: string, corpo: object) =>
+    request(app.getHttpServer())
+      .post('/reservas/em-nome-de-morador')
       .set('Authorization', `Bearer ${token}`)
       .send(corpo);
 
@@ -100,7 +109,10 @@ describe('Reservas: concorrência (e2e)', () => {
       await knex('usuarios')
         .where({ uuid: usuario.uuid })
         .update({ uuid_unidade: unidade.uuid });
-      return tokenDoUsuarioFixture(jwtService, configService, usuario);
+      return {
+        uuid: usuario.uuid,
+        token: tokenDoUsuarioFixture(jwtService, configService, usuario),
+      };
     };
 
     for (let i = 1; i <= UNIDADES; i++) {
@@ -110,9 +122,11 @@ describe('Reservas: concorrência (e2e)', () => {
         codigo,
       });
       unidades.push(unidade);
-      tokens.push(await novoMorador(`concorrencia${codigo}`, unidade));
+      const morador = await novoMorador(`concorrencia${codigo}`, unidade);
+      tokens.push(morador.token);
+      moradores.push(morador.uuid);
     }
-    mesmaUnidade = await novoMorador('concorrenciaRC01b', unidades[0]);
+    mesmaUnidade = (await novoMorador('concorrenciaRC01b', unidades[0])).token;
 
     quadra1 = await inserirEspacoE2E(knex, registro, {
       uuidCondominio: fx.condominioB.uuid,
@@ -154,6 +168,61 @@ describe('Reservas: concorrência (e2e)', () => {
       expect(await ativas({ uuid_espaco: quadra1, data })).toHaveLength(1);
     },
   );
+
+  /**
+   * Reserva pela administração (change `reserva-pela-administracao`, tarefa
+   * 2.5, design D3, spec `reservas-de-espacos`, "Pedido simultâneo do
+   * morador e da administração"): as duas rotas passam pela mesma trava do
+   * espaço.
+   */
+  it.each(['2031-03-16', '2031-03-17', '2031-03-18'])(
+    'Pedido simultâneo do morador e da administração (%s): o morador pelo POST /reservas e o admin em nome do morador de outra unidade, no mesmo bloco: exatamente 1 com 201 e 1 com 409 HORARIO_OCUPADO',
+    async (data) => {
+      const corpo = { uuid_espaco: quadra1, data, hora_inicio: '08:00' };
+
+      const respostas = await Promise.all([
+        reservar(tokens[2], corpo),
+        reservarEmNome(fx.tokens.adminB, {
+          ...corpo,
+          uuid_morador: moradores[3],
+        }),
+      ]);
+
+      expect(respostas.map((r) => r.status).sort()).toEqual([201, 409]);
+      expect(
+        (respostas.find((r) => r.status === 409)!.body as { codigo: string })
+          .codigo,
+      ).toBe('HORARIO_OCUPADO');
+      expect(await ativas({ uuid_espaco: quadra1, data })).toHaveLength(1);
+    },
+  );
+
+  it('10 pedidos simultâneos pelo mesmo bloco, 5 de moradores e 5 da administração em nome de moradores de outras unidades: exatamente 1 com 201 e 9 com 409 HORARIO_OCUPADO', async () => {
+    const data = '2031-03-19';
+    const corpo = { uuid_espaco: quadra1, data, hora_inicio: '08:00' };
+
+    const respostas = await Promise.all(
+      tokens.map((token, i) =>
+        i < UNIDADES / 2
+          ? reservar(token, corpo)
+          : reservarEmNome(fx.tokens.adminB, {
+              ...corpo,
+              uuid_morador: moradores[i],
+            }),
+      ),
+    );
+
+    expect(respostas.map((r) => r.status).sort()).toEqual([
+      201,
+      ...Array<number>(UNIDADES - 1).fill(409),
+    ]);
+    expect(
+      respostas
+        .filter((r) => r.status === 409)
+        .map((r) => (r.body as { codigo: string }).codigo),
+    ).toEqual(Array<string>(UNIDADES - 1).fill('HORARIO_OCUPADO'));
+    expect(await ativas({ uuid_espaco: quadra1, data })).toHaveLength(1);
+  });
 
   it('2 POST simultâneos da mesma unidade, em blocos diferentes da mesma quadra (limite 1h): 1 aceito e 1 com 409 LIMITE_RESERVAS_UNIDADE', async () => {
     const data = '2031-03-14';

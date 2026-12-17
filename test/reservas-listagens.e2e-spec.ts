@@ -26,6 +26,7 @@ import {
   removerReservasE2E,
   restaurarModuloReservas,
 } from './utils/e2e-reservas';
+import { garantirSuperE2E, UsuarioDoBanco } from './utils/e2e-usuarios';
 
 /** 10:00 de 10/03/2031 em Rio Branco (UTC-5). */
 const AGORA = new Date('2031-03-10T15:00:00Z');
@@ -47,6 +48,8 @@ const CAMPOS_RESERVA_MORADOR = [
   'minha',
   'pode_cancelar',
   'encerrada',
+  // Change `reserva-pela-administracao` (design D6).
+  'feita_pela_administracao',
 ];
 
 const CAMPOS_RESERVA_AGENDA = [
@@ -69,6 +72,8 @@ const CAMPOS_RESERVA_AGENDA = [
   'cancelada_por',
   'decidida_por',
   'encerrada',
+  // Change `reserva-pela-administracao` (design D6).
+  'registrada_por',
 ];
 
 interface Item {
@@ -626,6 +631,162 @@ describe('Reservas: minhas e agenda (e2e)', () => {
       ['portaria', () => fx.tokens.portariaB],
     ])('%s: 403', async (_rotulo, token) => {
       await get(token(), '/reservas').expect(403);
+    });
+  });
+
+  /**
+   * Reserva feita pela administração em nome do morador (change
+   * `reserva-pela-administracao`, tarefa 3.1, design D6, spec
+   * `reservas-de-espacos`): a agenda mostra quem a registrou; o morador vê
+   * só que foi feita pela administração. Num espaço próprio, criado aqui,
+   * para não mudar as listas dos testes acima.
+   */
+  describe('reserva feita pela administração', () => {
+    let quadraAdm: string;
+    let superE2E: UsuarioDoBanco;
+    const ra: Record<string, string> = {};
+
+    interface ItemAgenda {
+      uuid: string;
+      reservado_por: { uuid: string; nome: string };
+      registrada_por: { uuid: string; nome: string } | null;
+    }
+
+    const agendaDaQuadra = async (token: string, extra = '') =>
+      (
+        (
+          await get(token, `/reservas?uuid_espaco=${quadraAdm}${extra}`).expect(
+            200,
+          )
+        ).body as { data: ItemAgenda[] }
+      ).data;
+
+    beforeAll(async () => {
+      superE2E = await garantirSuperE2E(knex);
+      quadraAdm = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: 'Lista quadra da administração',
+      });
+
+      const doMoradorU1 = (data: string, registradaPor?: string) =>
+        inserirReservaE2E(knex, registro, {
+          uuidCondominio: fx.condominioB.uuid,
+          uuidEspaco: quadraAdm,
+          uuidUnidade: fx.condominioB.unidade.uuid,
+          uuidUsuario: fx.b.moradorAtivo.uuid,
+          data,
+          horaInicio: '08:00',
+          horaFim: '09:00',
+          registradaPor,
+        });
+
+      ra.peloAdmin = await doMoradorU1('2031-03-21', fx.b.admin.uuid);
+      ra.peloSuper = await doMoradorU1('2031-03-22', superE2E.uuid);
+      ra.propria = await doMoradorU1('2031-03-23');
+    });
+
+    it('Reserva registrada pela administração na agenda: o morador como quem reservou e registrada_por com o nome do admin; null na reserva do próprio morador', async () => {
+      const itens = await agendaDaQuadra(fx.tokens.adminB);
+      const item = (uuid: string) => itens.find((i) => i.uuid === uuid)!;
+
+      expect(item(ra.peloAdmin)).toMatchObject({
+        reservado_por: {
+          uuid: fx.b.moradorAtivo.uuid,
+          nome: fx.b.moradorAtivo.nome,
+        },
+        registrada_por: { uuid: fx.b.admin.uuid, nome: fx.b.admin.nome },
+      });
+      expect(item(ra.propria).registrada_por).toBeNull();
+    });
+
+    it('Reserva registrada pelo super: registrada_por traz "Plataforma" para o admin, e o nome para o super', async () => {
+      const doAdmin = await agendaDaQuadra(fx.tokens.adminB);
+      const doSuper = await agendaDaQuadra(
+        fx.tokens.super,
+        `&uuid_condominio=${fx.condominioB.uuid}`,
+      );
+      const registradaPor = (itens: ItemAgenda[]) =>
+        itens.find((i) => i.uuid === ra.peloSuper)!.registrada_por;
+
+      expect(registradaPor(doAdmin)).toEqual({
+        uuid: superE2E.uuid,
+        nome: 'Plataforma',
+      });
+      expect(registradaPor(doSuper)).toEqual({
+        uuid: superE2E.uuid,
+        nome: superE2E.nome,
+      });
+    });
+
+    it('Reserva feita pela administração em /reservas/minhas: dele (minha e pode_cancelar), com feita_pela_administracao, sem dados de quem a registrou; false nas próprias', async () => {
+      const itens = (await get(moradorU1, '/reservas/minhas').expect(200))
+        .body as Array<Record<string, unknown>>;
+      const item = (uuid: string) => itens.find((i) => i.uuid === uuid)!;
+
+      for (const uuid of [ra.peloAdmin, ra.peloSuper]) {
+        expect(item(uuid)).toMatchObject({
+          feita_pela_administracao: true,
+          minha: true,
+          pode_cancelar: true,
+          reservado_por: {
+            uuid: fx.b.moradorAtivo.uuid,
+            nome: fx.b.moradorAtivo.nome,
+          },
+        });
+        const json = JSON.stringify(item(uuid));
+        for (const dado of [
+          fx.b.admin.uuid,
+          fx.b.admin.nome,
+          fx.b.admin.email,
+          superE2E.uuid,
+          superE2E.nome,
+          'Plataforma',
+        ]) {
+          expect(json).not.toContain(dado);
+        }
+      }
+      expect(item(ra.propria)).toMatchObject({
+        feita_pela_administracao: false,
+        minha: true,
+      });
+      expect(item(r.r1)).toMatchObject({ feita_pela_administracao: false });
+    });
+
+    it('Morador cancela a reserva feita em seu nome: 200, e o bloco volta a ficar livre', async () => {
+      const criada = await request(app.getHttpServer())
+        .post('/reservas/em-nome-de-morador')
+        .set('Authorization', `Bearer ${fx.tokens.adminB}`)
+        .send({
+          uuid_morador: fx.b.moradorAtivo.uuid,
+          uuid_espaco: quadraAdm,
+          data: '2031-03-24',
+          hora_inicio: '10:00',
+        })
+        .expect(201);
+      const uuid = (criada.body as { uuid: string }).uuid;
+
+      const cancelada = await request(app.getHttpServer())
+        .patch(`/reservas/${uuid}/cancelar`)
+        .set('Authorization', `Bearer ${moradorU1}`)
+        .expect(200);
+
+      expect(cancelada.body).toMatchObject({
+        uuid,
+        status: 'cancelada',
+        feita_pela_administracao: true,
+        pode_cancelar: false,
+      });
+      const disponibilidade = (
+        await get(
+          moradorU1,
+          `/reservas/espacos/${quadraAdm}/disponibilidade?data=2031-03-24`,
+        ).expect(200)
+      ).body as {
+        blocos: Array<{ hora_inicio: string; situacao: string }>;
+      };
+      expect(
+        disponibilidade.blocos.find((b) => b.hora_inicio === '10:00'),
+      ).toMatchObject({ situacao: 'livre' });
     });
   });
 

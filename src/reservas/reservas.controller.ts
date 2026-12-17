@@ -24,6 +24,7 @@ import { AvisosReservaService } from './avisos-reserva.service';
 import { Perfil } from '../usuarios/enums/perfil.enum';
 import { AgendaQueryDto } from './dto/agenda-query.dto';
 import { CancelarReservaDto } from './dto/cancelar-reserva.dto';
+import { CreateReservaEmNomeDeMoradorDto } from './dto/create-reserva-em-nome-de-morador.dto';
 import { CreateReservaDto } from './dto/create-reserva.dto';
 import { RecusarReservaDto } from './dto/recusar-reserva.dto';
 import { StatusReserva } from './enums/status-reserva.enum';
@@ -95,6 +96,55 @@ export class ReservasController {
 
       return reserva;
     });
+  }
+
+  /**
+   * Reserva feita pela administração em nome de um morador (change
+   * `reserva-pela-administracao`, design D1, D5 e D7): só admin e super, com
+   * as regras do morador escolhido e as mesmas recusas (`codigo`) do
+   * `POST /reservas`. Nasce `confirmada` e responde a reserva como a agenda
+   * a mostra. A auditoria e o aviso ao morador vão na transação; o push,
+   * depois do commit, como nas decisões.
+   */
+  @Post('em-nome-de-morador')
+  @Roles(Perfil.ADMIN, Perfil.SUPER)
+  @HttpCode(HttpStatus.CREATED)
+  async criarEmNomeDeMorador(
+    @Body() dto: CreateReservaEmNomeDeMoradorDto,
+    @CurrentUser() user: JwtPayload,
+    @AuditoriaCtx() ctx: AuditoriaContext,
+  ) {
+    const { resposta, aviso } = await this.knex.transaction(async (trx) => {
+      const criada = await this.reservasService.criarEmNomeDeMorador(
+        dto,
+        user,
+        trx,
+      );
+      const { resposta } = criada;
+
+      await this.auditoriaService.registrarEmTrx(
+        {
+          ctx,
+          user_mail: user.email,
+          description: `Reserva criada pela administração em nome de ${resposta.reservado_por.nome} (unidade ${resposta.unidade.unidade}) (${resposta.status}). (uuid: ${resposta.uuid})`,
+        },
+        trx,
+      );
+
+      return {
+        resposta,
+        aviso: await this.avisos.registrarEmTrx(
+          'criada_pela_administracao',
+          criada.reserva,
+          criada.espacoNome,
+          user.email,
+          trx,
+        ),
+      };
+    });
+
+    this.avisos.enviarPush(aviso);
+    return resposta;
   }
 
   /**

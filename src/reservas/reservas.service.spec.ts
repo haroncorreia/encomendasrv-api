@@ -5,9 +5,13 @@ import {
 } from '@nestjs/common';
 import { Knex } from 'knex';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { PrivacidadeRespostaService } from '../common/privacidade/privacidade-resposta.service';
 import { EscopoCondominioService } from '../common/tenant/escopo-condominio.service';
 import { Relogio } from '../common/tempo/relogio';
+import { excecaoModuloInativo } from '../modulos/modulo-ativo.guard';
+import { ModulosService } from '../modulos/modulos.service';
 import { Perfil } from '../usuarios/enums/perfil.enum';
+import { CreateReservaEmNomeDeMoradorDto } from './dto/create-reserva-em-nome-de-morador.dto';
 import { StatusReserva } from './enums/status-reserva.enum';
 import { EspacosService } from './espacos.service';
 import { Decisao, ReservasService } from './reservas.service';
@@ -73,9 +77,18 @@ function transacaoFalsa(tabelas: Record<string, Linha[]>) {
   return { trx: trx as unknown as Knex.Transaction, comandos };
 }
 
-/** O knex da aplicação: `decidir` só usa a transação recebida. */
+/** Os comandos como `tabela operação [FOR UPDATE]`, na ordem. */
+const resumo = (comandos: Comando[]) =>
+  comandos.map(({ tabela, trava, operacao }) =>
+    [tabela, operacao, trava ? 'FOR UPDATE' : ''].join(' ').trim(),
+  );
+
+/**
+ * O knex da aplicação: `decidir` e `criarEmNomeDeMorador` só usam a
+ * transação recebida.
+ */
 const knexProibido = (() => {
-  throw new Error('decidir deve usar só a transação recebida');
+  throw new Error('o service deve usar só a transação recebida');
 }) as unknown as Knex;
 
 /** 10:00 de 10/03/2031 em Rio Branco (UTC-5). */
@@ -137,6 +150,7 @@ describe('ReservasService.decidir', () => {
       new EscopoCondominioService(knexProibido),
       {} as EspacosService,
       new TempoCondominioService(knexProibido, relogio),
+      new ModulosService(knexProibido),
     );
     // A resposta usa a consulta com junções; aqui basta o uuid.
     jest
@@ -151,11 +165,6 @@ describe('ReservasService.decidir', () => {
       comandos,
     };
   };
-
-  const resumo = (comandos: Comando[]) =>
-    comandos.map(({ tabela, trava, operacao }) =>
-      [tabela, operacao, trava ? 'FOR UPDATE' : ''].join(' ').trim(),
-    );
 
   it.each([
     ['aprova', APROVAR],
@@ -266,5 +275,87 @@ describe('ReservasService.decidir', () => {
         status: StatusReserva.CONFIRMADA,
       });
     });
+  });
+});
+
+const SUPER: JwtPayload = {
+  sub: 'super-1',
+  nome: 'Super',
+  email: 'super@teste.com',
+  perfil: Perfil.SUPER,
+};
+
+/**
+ * `criarEmNomeDeMorador` (change `reserva-pela-administracao`): o
+ * `ModuloAtivoGuard` deixa o `super` passar sempre, e o service confere o
+ * módulo `reservas` no condomínio do espaço, para todos. A leitura vem logo
+ * depois da trava do espaço (a primeira da transação) e antes da do morador,
+ * na transação recebida, sem uma segunda conexão do pool.
+ */
+describe('ReservasService.criarEmNomeDeMorador: módulo no condomínio do espaço', () => {
+  const DTO = {
+    uuid_morador: 'morador-inexistente',
+    uuid_espaco: 'espaco-b',
+    data: '2031-03-12',
+    hora_inicio: '08:00',
+  } as CreateReservaEmNomeDeMoradorDto;
+
+  /** Roda como o `super`, com o módulo do B no estado dado. */
+  const criar = (ativo: 0 | 1) => {
+    const { trx, comandos } = transacaoFalsa({
+      espacos: [
+        { uuid: 'espaco-b', uuid_condominio: 'cond-b', nome: 'Quadra' },
+      ],
+      condominio_modulos: [
+        { uuid_condominio: 'cond-b', modulo: 'reservas', ativo },
+      ],
+      usuarios: [],
+    });
+    const escopo = new EscopoCondominioService(knexProibido);
+    const service = new ReservasService(
+      knexProibido,
+      escopo,
+      new EspacosService(
+        knexProibido,
+        escopo,
+        {} as PrivacidadeRespostaService,
+      ),
+      new TempoCondominioService(knexProibido, { agora: () => AGORA }),
+      new ModulosService(knexProibido),
+    );
+
+    return {
+      resultado: service.criarEmNomeDeMorador(DTO, SUPER, trx),
+      comandos,
+    };
+  };
+
+  it('desligado: a recusa do guard (403 MODULO_INATIVO) logo depois da trava do espaço, sem ler o morador nem gravar', async () => {
+    const { resultado, comandos } = criar(0);
+
+    await expect(resultado).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(resultado).rejects.toMatchObject({
+      response: excecaoModuloInativo('reservas').getResponse(),
+    });
+    expect(resumo(comandos)).toEqual([
+      'espacos first FOR UPDATE',
+      'condominio_modulos first',
+    ]);
+    expect(comandos[1].filtros).toEqual([
+      { uuid_condominio: 'cond-b', modulo: 'reservas' },
+    ]);
+  });
+
+  it('ligado: segue para o morador escolhido (aqui, o 404 dele)', async () => {
+    const { resultado, comandos } = criar(1);
+
+    await expect(resultado).rejects.toThrow(
+      new NotFoundException('Morador não encontrado.'),
+    );
+    expect(resumo(comandos)).toEqual([
+      'espacos first FOR UPDATE',
+      'condominio_modulos first',
+      'usuarios first',
+    ]);
   });
 });

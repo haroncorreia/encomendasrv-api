@@ -207,6 +207,20 @@ describe('ModulosService', () => {
         false,
       );
     });
+
+    it('com a transação de quem chama: lê nela, sem a conexão do service', async () => {
+      montar([linha(CONDOMINIO_A, 'reservas', 1)]);
+
+      await expect(
+        service.estaAtivo(
+          CONDOMINIO_A,
+          'reservas',
+          trx as unknown as Knex.Transaction,
+        ),
+      ).resolves.toBe(true);
+      expect(trx).toHaveBeenCalledWith('condominio_modulos');
+      expect(knex).not.toHaveBeenCalled();
+    });
   });
 
   describe('listarParaCondominio', () => {

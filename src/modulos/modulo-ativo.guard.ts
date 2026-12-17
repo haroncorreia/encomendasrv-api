@@ -21,9 +21,10 @@ export const CODIGO_MODULO_INATIVO = 'MODULO_INATIVO';
 /**
  * 403 de módulo inativo: o corpo padrão do Nest (`statusCode`, `error`,
  * `message`) mais `codigo` e `modulo`. Clientes que só leem `message` e
- * `statusCode` tratam como qualquer outro 403.
+ * `statusCode` tratam como qualquer outro 403. Exportada para a mesma recusa
+ * fora do guard (reserva pela administração, também para o `super`).
  */
-function excecaoModuloInativo(modulo: ChaveModulo): ForbiddenException {
+export function excecaoModuloInativo(modulo: ChaveModulo): ForbiddenException {
   return new ForbiddenException({
     statusCode: 403,
     error: 'Forbidden',

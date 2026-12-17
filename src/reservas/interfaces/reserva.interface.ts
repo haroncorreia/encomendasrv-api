@@ -21,6 +21,12 @@ export interface Reserva {
   cancelada_em: Date | null;
   decidida_por: string | null;
   decidida_em: Date | null;
+  /**
+   * Quem registrou a reserva feita pela administração em nome do morador
+   * (change `reserva-pela-administracao`, design D2); nulo quando o próprio
+   * morador reservou.
+   */
+  registrada_por: string | null;
   created_at: Date;
   created_by: string;
   updated_at: Date;
@@ -44,8 +50,9 @@ export type SituacaoMorador =
   | 'outra_unidade';
 
 /**
- * Reserva na agenda do admin e nos conflitos de um bloqueio: com o espaço, a
- * unidade, quem reservou e quem cancelou ou decidiu.
+ * Reserva na agenda do admin, nos conflitos de um bloqueio e na resposta de
+ * `POST /reservas/em-nome-de-morador`: com o espaço, a unidade, quem
+ * reservou e quem cancelou, decidiu ou registrou.
  */
 export interface ReservaAgendaItem {
   uuid: string;
@@ -73,6 +80,12 @@ export interface ReservaAgendaItem {
    * depende do relógio do aparelho). Vale para qualquer status.
    */
   encerrada: boolean;
+  /**
+   * Quem registrou a reserva feita pela administração em nome do morador
+   * (change `reserva-pela-administracao`, design D6): nulo quando o próprio
+   * morador reservou. `reservado_por` continua sendo o morador.
+   */
+  registrada_por: PessoaResumo | null;
 }
 
 /**
@@ -95,9 +108,14 @@ export interface ReservaMoradorItem {
   cancelada_em: Date | null;
   decidida_em: Date | null;
   espaco: { uuid: string; nome: string; modo: ModoEspaco };
-  /** Quem reservou (um morador da mesma unidade). */
+  /**
+   * Quem reservou (um morador da mesma unidade). Na reserva feita pela
+   * administração, o morador em nome de quem ela foi feita.
+   */
   reservado_por: PessoaResumo;
-  /** A reserva foi feita por quem chama. */
+  /**
+   * A reserva foi feita por quem chama, ou pela administração em nome dele.
+   */
   minha: boolean;
   /** Quem chama pode cancelá-la: é o autor, está ativa e não começou. */
   pode_cancelar: boolean;
@@ -106,6 +124,12 @@ export interface ReservaMoradorItem {
    * depende do relógio do aparelho). Vale para qualquer status.
    */
   encerrada: boolean;
+  /**
+   * A administração fez a reserva em nome do morador (change
+   * `reserva-pela-administracao`, design D6). Sem nome nem contato de quem a
+   * registrou. Sempre `false` em `POST /reservas`.
+   */
+  feita_pela_administracao: boolean;
 }
 
 /** Situação de um bloco na disponibilidade. */

@@ -339,6 +339,82 @@ describe('Reservas: aviso ao morador (e2e)', () => {
     expect(push.sendToUser).not.toHaveBeenCalled();
   });
 
+  /**
+   * Reserva feita pela administração em nome do morador (change
+   * `reserva-pela-administracao`, tarefa 3.2, design D7, spec
+   * `reservas-de-espacos`, "Aviso ao morador da reserva feita em seu
+   * nome"): mesmo canal das decisões, com o título próprio e sem o nome de
+   * quem a registrou.
+   */
+  describe('reserva feita pela administração', () => {
+    const reservarEmNome = (data: string, horaInicio: string) =>
+      http()
+        .post('/reservas/em-nome-de-morador')
+        .set('Authorization', `Bearer ${fx.tokens.adminB}`)
+        .send({
+          uuid_morador: fx.b.moradorAtivo.uuid,
+          uuid_espaco: quadraB,
+          data,
+          hora_inicio: horaInicio,
+        });
+
+    it('Aviso da reserva feita em seu nome: notificação "Reserva feita pela administração" com espaço, data e horário, e push com o mesmo texto, sem o nome de quem registrou', async () => {
+      await reservarEmNome('2031-03-19', '08:00').expect(201);
+
+      const mensagem =
+        'Sua reserva de Avisos quadra em 19/03/2031, das 08:00 às 09:00, foi feita pela administração.';
+      expect(await notificacoesNovas()).toEqual([
+        expect.objectContaining({
+          tipo: 'ALERTA_SISTEMA',
+          titulo: 'Reserva feita pela administração',
+          mensagem,
+          uuid_encomenda: null,
+        }),
+      ]);
+      expect(mensagem).not.toContain(fx.b.admin.nome);
+
+      const enviado = unicoPush();
+      expect(enviado.uuid).toBe(fx.b.moradorAtivo.uuid);
+      expect(enviado.payload).toEqual({
+        title: 'Reserva feita pela administração',
+        body: mensagem,
+        data: { tipo: 'ALERTA_SISTEMA' },
+      });
+      expect(enviado.dataPorVersao('1.5.0')).toEqual({
+        tipo: 'ALERTA_SISTEMA',
+        deep_link: DEEP_LINK,
+      });
+      expect(enviado.dataPorVersao('1.3.0')).toEqual({
+        tipo: 'ALERTA_SISTEMA',
+      });
+    });
+
+    it('Push indisponível na reserva pela administração: a reserva continua gravada e a notificação in-app existe', async () => {
+      push.sendToUser.mockRejectedValue(new Error('FCM fora do ar'));
+
+      const res = await reservarEmNome('2031-03-19', '10:00').expect(201);
+
+      expect(
+        await knex('reservas')
+          .where({ uuid: (res.body as { uuid: string }).uuid })
+          .first('status', 'registrada_por'),
+      ).toEqual({ status: 'confirmada', registrada_por: fx.b.admin.uuid });
+      expect(await notificacoesNovas()).toHaveLength(1);
+      expect(push.sendToUser).toHaveBeenCalledTimes(1);
+    });
+
+    it('reserva pela administração recusada (409, bloco ocupado) não avisa ninguém', async () => {
+      // O bloco ocupado é deste teste, que não depende dos anteriores.
+      await inserir('2031-03-20', ['08:00', '09:00']);
+
+      const res = await reservarEmNome('2031-03-20', '08:00').expect(409);
+
+      expect(res.body).toMatchObject({ codigo: 'HORARIO_OCUPADO' });
+      expect(await notificacoesNovas()).toEqual([]);
+      expect(push.sendToUser).not.toHaveBeenCalled();
+    });
+  });
+
   it('decisão recusada (400) não avisa ninguém', async () => {
     const uuid = await inserir('2031-03-18', ['08:00', '09:00'], {
       status: 'cancelada',

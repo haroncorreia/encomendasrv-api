@@ -49,16 +49,22 @@ interface LinhaCondominioModulo {
 export class ModulosService {
   constructor(@Inject(KNEX_CONNECTION) private readonly knex: Knex) {}
 
-  /** Consulta pelo índice único `(uuid_condominio, modulo)`. */
+  /**
+   * Consulta pelo índice único `(uuid_condominio, modulo)`. `qb` é a
+   * transação de quem chama, quando a leitura faz parte dela (reserva pela
+   * administração): ler pela conexão do service ocuparia uma segunda conexão
+   * do pool com a transação aberta. O guard não passa `qb`.
+   */
   async estaAtivo(
     uuidCondominio: string,
     modulo: ChaveModulo,
+    qb: Knex | Knex.Transaction = this.knex,
   ): Promise<boolean> {
     if (moduloDoCatalogo(modulo).sempre_ativo) {
       return true;
     }
 
-    const linha = await this.knex<LinhaCondominioModulo>(TABLE)
+    const linha = await qb<LinhaCondominioModulo>(TABLE)
       .where({ uuid_condominio: uuidCondominio, modulo })
       .first<Pick<LinhaCondominioModulo, 'ativo'> | undefined>('ativo');
 

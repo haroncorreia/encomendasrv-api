@@ -22,7 +22,8 @@ export interface AvisoReserva {
 
 /**
  * Aviso ao morador que fez a reserva quando o admin ou o super a cancela,
- * aprova ou recusa (change `reservas-de-espacos`, design D6): a notificação
+ * aprova ou recusa (change `reservas-de-espacos`, design D6), ou a faz em
+ * nome dele (change `reserva-pela-administracao`, design D7): a notificação
  * `ALERTA_SISTEMA` vai na transação da decisão; o push, depois do commit, e a
  * falha dele nunca desfaz a decisão.
  */

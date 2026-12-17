@@ -159,6 +159,12 @@ export async function inserirReservaE2E(
     horaInicio?: string | null;
     horaFim?: string | null;
     status?: string;
+    /**
+     * Reserva feita pela administração (change `reserva-pela-administracao`):
+     * uuid de quem a registrou, gravado também como quem a decidiu, como a
+     * API grava.
+     */
+    registradaPor?: string;
   },
 ): Promise<string> {
   const uuid = randomUUID();
@@ -173,6 +179,11 @@ export async function inserirReservaE2E(
     hora_inicio: dados.horaInicio ?? null,
     hora_fim: dados.horaFim ?? null,
     status: dados.status ?? 'confirmada',
+    ...(dados.registradaPor && {
+      registrada_por: dados.registradaPor,
+      decidida_por: dados.registradaPor,
+      decidida_em: new Date(),
+    }),
     created_by: AUTORIA,
     updated_by: AUTORIA,
   });

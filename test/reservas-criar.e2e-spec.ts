@@ -52,6 +52,8 @@ const CAMPOS_RESERVA_MORADOR = [
   'minha',
   'pode_cancelar',
   'encerrada',
+  // Change `reserva-pela-administracao` (design D6): sempre false aqui.
+  'feita_pela_administracao',
 ];
 
 /** 10:00 de 10/03/2031 em Rio Branco (UTC-5). */
@@ -275,6 +277,7 @@ describe('Reservas: criar (e2e)', () => {
       minha: true,
       pode_cancelar: true,
       encerrada: false,
+      feita_pela_administracao: false,
     });
 
     const gravada = await knex('reservas')
@@ -287,6 +290,8 @@ describe('Reservas: criar (e2e)', () => {
       hora_inicio: '08:00:00',
       hora_fim: '09:00:00',
       status: 'confirmada',
+      registrada_por: null,
+      decidida_por: null,
       created_by: fx.b.moradorAtivo.email,
     });
     expect(

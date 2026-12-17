@@ -31,12 +31,15 @@ export interface LinhaReservaComRelacoes extends Reserva {
   cancelador_perfil: Perfil | null;
   decisor_nome: string | null;
   decisor_perfil: Perfil | null;
+  registrador_nome: string | null;
+  registrador_perfil: Perfil | null;
 }
 
 /**
- * Reservas com o espaço, a unidade, quem reservou e quem cancelou ou decidiu
- * (inclusive excluídos: a reserva continua com a unidade). Quem chama aplica
- * o escopo de condomínio em `r.uuid_condominio` e a ordem.
+ * Reservas com o espaço, a unidade, quem reservou e quem cancelou, decidiu
+ * ou registrou pela administração (inclusive excluídos: a reserva continua
+ * com a unidade). Quem chama aplica o escopo de condomínio em
+ * `r.uuid_condominio` e a ordem.
  */
 export function consultaReservasComRelacoes(
   qb: Knex | Knex.Transaction,
@@ -47,6 +50,7 @@ export function consultaReservasComRelacoes(
     .join('usuarios as us', 'us.uuid', 'r.uuid_usuario')
     .leftJoin('usuarios as uc', 'uc.uuid', 'r.cancelada_por')
     .leftJoin('usuarios as ud', 'ud.uuid', 'r.decidida_por')
+    .leftJoin('usuarios as ur', 'ur.uuid', 'r.registrada_por')
     .select(
       'r.*',
       'e.nome as espaco_nome',
@@ -63,6 +67,8 @@ export function consultaReservasComRelacoes(
       'uc.perfil as cancelador_perfil',
       'ud.nome as decisor_nome',
       'ud.perfil as decisor_perfil',
+      'ur.nome as registrador_nome',
+      'ur.perfil as registrador_perfil',
     );
 }
 
@@ -160,6 +166,12 @@ export function itemDeAgenda(
       ator,
     ),
     encerrada: jaTerminou(periodoDaLinha(linha), agora),
+    registrada_por: pessoa(
+      linha.registrada_por,
+      linha.registrador_nome,
+      linha.registrador_perfil,
+      ator,
+    ),
   };
 }
 
@@ -175,8 +187,10 @@ export function periodoDaLinha(
 }
 
 /**
- * Item de reserva para o morador: `minha` quando foi ele quem reservou, e
- * `pode_cancelar` quando, além disso, está ativa e ainda não começou.
+ * Item de reserva para o morador: `minha` quando foi ele quem reservou (ou a
+ * administração, em nome dele), `pode_cancelar` quando, além disso, está
+ * ativa e ainda não começou, e `feita_pela_administracao` sem nenhum dado de
+ * quem a registrou (change `reserva-pela-administracao`, design D6).
  */
 export function itemDoMorador(
   linha: LinhaReservaComRelacoes,
@@ -213,5 +227,6 @@ export function itemDoMorador(
       STATUS_ATIVOS.includes(linha.status) &&
       !jaComecou(periodo, agora),
     encerrada: jaTerminou(periodo, agora),
+    feita_pela_administracao: Boolean(linha.registrada_por),
   };
 }
