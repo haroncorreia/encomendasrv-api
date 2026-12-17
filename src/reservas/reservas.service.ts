@@ -50,7 +50,12 @@ import {
   ReservaMoradorItem,
   SituacaoBloco,
 } from './interfaces/reserva.interface';
-import { BloqueioRegra } from './regras/bloqueio';
+import {
+  BloqueioRegra,
+  bloqueioDoPeriodo,
+  mascaraParaDias,
+} from './regras/bloqueio';
+import { horaCurta } from './regras/configuracao-espaco';
 import {
   avaliarPedido,
   blocosDoDia,
@@ -58,7 +63,7 @@ import {
   jaTerminou,
   PedidoReserva,
   PeriodoReserva,
-  recusaDeBloqueio,
+  recusaDeBloqueioDoDia,
   recusaDeDias,
   recusaDeEspaco,
   recusaDeVinculo,
@@ -193,7 +198,12 @@ export class ReservasService {
     private readonly modulos: ModulosService,
   ) {}
 
-  /** Bloqueios que podem cobrir a data no espaço (gerais e do espaço). */
+  /**
+   * Bloqueios que podem cobrir a data no espaço (gerais e do espaço): o
+   * anual, ou o que tem a data na vigência (o semanal sem término vai até
+   * `DATA_SEM_TERMINO`). Os dias da semana e a faixa (change
+   * `bloqueios-recorrentes-por-horario`, design D1) ficam para a regra pura.
+   */
   private async bloqueiosDoEspaco(
     espaco: Pick<Espaco, 'uuid' | 'uuid_condominio'>,
     data: string,
@@ -216,6 +226,9 @@ export class ReservasService {
         'data_inicio',
         'data_fim',
         'recorrente_anual',
+        'dias_semana',
+        'hora_inicio',
+        'hora_fim',
         'motivo',
       );
 
@@ -224,6 +237,9 @@ export class ReservasService {
       data_inicio: dataDoBanco(bloqueio.data_inicio),
       data_fim: dataDoBanco(bloqueio.data_fim),
       recorrente_anual: Boolean(bloqueio.recorrente_anual),
+      dias_semana: mascaraParaDias(bloqueio.dias_semana),
+      hora_inicio: horaCurta(bloqueio.hora_inicio),
+      hora_fim: horaCurta(bloqueio.hora_fim),
       motivo: bloqueio.motivo,
     }));
   }
@@ -300,6 +316,14 @@ export class ReservasService {
    * dia. Ao morador, o bloco ocupado só diz se é da unidade dele; no espaço
    * com `exibir_quem_reservou`, o bloco ocupado diz também, a todos, o nome e
    * a unidade de quem reservou (`reservado_por`).
+   *
+   * Bloqueios (change `bloqueios-recorrentes-por-horario`, design D5): o de
+   * dia inteiro, semanal ou não, torna a data não reservável, como sempre. A
+   * faixa de horário, no modo `horario`, deixa a data reservável e marca os
+   * blocos que ela sobrepõe e que ainda não começaram: `ocupado` (o valor que
+   * o app 1.5.0 já entende), com `bloqueado` e `motivo_bloqueio`, sem dizer
+   * de quem é uma reserva feita antes do bloqueio no mesmo bloco (ela sai nos
+   * conflitos do bloqueio). Os demais blocos trazem `bloqueado` falso.
    */
   async disponibilidade(
     uuidEspaco: string,
@@ -315,15 +339,13 @@ export class ReservasService {
         ? await this.moradorDe(user, this.knex)
         : null;
 
+    const bloqueios = await this.bloqueiosDoEspaco(espaco, data, this.knex);
+
     const recusa =
       recusaDeEspaco(espaco) ??
       (morador ? recusaDeVinculo(espaco, morador.vinculo) : null) ??
       recusaDeDias(espaco, data, agora) ??
-      recusaDeBloqueio(
-        espaco,
-        data,
-        await this.bloqueiosDoEspaco(espaco, data, this.knex),
-      );
+      recusaDeBloqueioDoDia(espaco, data, bloqueios);
 
     const ocupadas = await this.ocupadasNoDia(espaco, data);
 
@@ -336,8 +358,29 @@ export class ReservasService {
 
     const blocos = horarios.map((horario): BlocoDisponibilidade => {
       const periodo: PeriodoReserva = { data, ...horario };
+      const passado = jaComecou(periodo, agora);
+
+      // A faixa bloqueada que o bloco ainda não começado sobrepõe. Só no modo
+      // `horario`: fora dele, a faixa fecha o dia inteiro, na recusa da data
+      // (design D3).
+      const faixa =
+        !passado && espaco.modo === ModoEspaco.HORARIO
+          ? bloqueioDoPeriodo(bloqueios, espaco.uuid, periodo)
+          : undefined;
+      if (faixa) {
+        return {
+          hora_inicio: periodo.hora_inicio,
+          hora_fim: periodo.hora_fim,
+          situacao: 'ocupado',
+          da_minha_unidade: false,
+          reservado_por: null,
+          bloqueado: true,
+          motivo_bloqueio: faixa.motivo,
+        };
+      }
+
       const sobre = ocupadas.filter((o) => sobrepoe(periodo, o));
-      const situacao: SituacaoBloco = jaComecou(periodo, agora)
+      const situacao: SituacaoBloco = passado
         ? 'passado'
         : sobre.length > 0
           ? 'ocupado'
@@ -361,6 +404,8 @@ export class ReservasService {
           situacao === 'ocupado'
             ? (daMinhaUnidade ?? sobre[0]).reservado_por
             : null,
+        bloqueado: false,
+        motivo_bloqueio: null,
       };
     });
 

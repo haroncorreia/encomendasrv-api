@@ -20,6 +20,14 @@ export enum CodigoRecusaReserva {
 }
 
 /**
+ * Fim da vigência do bloqueio semanal sem término (change
+ * `bloqueios-recorrentes-por-horario`, design D2): a API grava essa data em
+ * `data_fim` quando o semanal chega sem ela, e o app a mostra como "a partir
+ * de". O bloqueio que não é semanal, sem `data_fim`, continua de um dia só.
+ */
+export const DATA_SEM_TERMINO = '9999-12-31';
+
+/**
  * 403 de quem usa (bloqueia ou reserva) um espaço de outro condomínio (spec
  * `isolamento-multitenant-reservas`).
  */

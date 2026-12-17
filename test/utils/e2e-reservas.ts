@@ -127,6 +127,15 @@ export async function inserirBloqueioE2E(
     dataFim?: string;
     recorrenteAnual?: boolean;
     motivo: string;
+    /**
+     * Bloqueio semanal e por faixa (change `bloqueios-recorrentes-por-horario`):
+     * os dias (0 = domingo … 6 = sábado), gravados como a máscara de bits da
+     * coluna, e a faixa (HH:MM). Sem eles, as colunas ficam nulas, como nos
+     * bloqueios gravados pela API 1.5.0.
+     */
+    diasSemana?: number[];
+    horaInicio?: string;
+    horaFim?: string;
   },
 ): Promise<string> {
   const uuid = randomUUID();
@@ -138,6 +147,11 @@ export async function inserirBloqueioE2E(
     data_inicio: dados.dataInicio,
     data_fim: dados.dataFim ?? dados.dataInicio,
     recorrente_anual: dados.recorrenteAnual ?? false,
+    ...(dados.diasSemana && {
+      dias_semana: dados.diasSemana.reduce((m, dia) => m | (1 << dia), 0),
+    }),
+    ...(dados.horaInicio && { hora_inicio: dados.horaInicio }),
+    ...(dados.horaFim && { hora_fim: dados.horaFim }),
     motivo: dados.motivo,
     created_by: AUTORIA,
     updated_by: AUTORIA,

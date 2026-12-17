@@ -26,6 +26,7 @@ import { RequerModulo } from '../modulos/requer-modulo.decorator';
 import { Perfil } from '../usuarios/enums/perfil.enum';
 import { BloqueiosService } from './bloqueios.service';
 import { CreateBloqueioDto } from './dto/create-bloqueio.dto';
+import { descreverPeriodoDoBloqueio } from './regras/bloqueio';
 
 /**
  * Bloqueios de datas (change `reservas-de-espacos`, design D5): só admin e
@@ -53,7 +54,11 @@ export class BloqueiosController {
     return this.bloqueiosService.listar(user, uuidCondominio);
   }
 
-  /** Cria o bloqueio e devolve, em `conflitos`, as reservas ativas nele. */
+  /**
+   * Cria o bloqueio e devolve, em `conflitos`, as reservas ativas nele. A
+   * auditoria descreve o período, com os dias e a faixa (change
+   * `bloqueios-recorrentes-por-horario`, design D8).
+   */
   @Post()
   @Roles(Perfil.ADMIN, Perfil.SUPER)
   @HttpCode(HttpStatus.CREATED)
@@ -69,7 +74,7 @@ export class BloqueiosController {
         {
           ctx,
           user_mail: user.email,
-          description: `Bloqueio criado. (uuid: ${bloqueio.uuid})`,
+          description: `Bloqueio criado: ${descreverPeriodoDoBloqueio(bloqueio)}, motivo "${bloqueio.motivo}". (uuid: ${bloqueio.uuid})`,
         },
         trx,
       );
@@ -78,7 +83,11 @@ export class BloqueiosController {
     });
   }
 
-  /** Remove o bloqueio: as datas voltam a aceitar reserva. */
+  /**
+   * Remove o bloqueio: as datas voltam a aceitar reserva. A auditoria
+   * registra o período (o do bloqueio antigo, "início a fim", como antes; o
+   * semanal e o por faixa, com os dias e a faixa) e o motivo.
+   */
   @Delete(':id')
   @Roles(Perfil.ADMIN, Perfil.SUPER)
   @HttpCode(HttpStatus.NO_CONTENT)
@@ -94,7 +103,7 @@ export class BloqueiosController {
         {
           ctx,
           user_mail: user.email,
-          description: `Bloqueio removido: ${removido.data_inicio} a ${removido.data_fim}, motivo "${removido.motivo}". (uuid: ${id})`,
+          description: `Bloqueio removido: ${descreverPeriodoDoBloqueio(removido)}, motivo "${removido.motivo}". (uuid: ${id})`,
         },
         trx,
       );

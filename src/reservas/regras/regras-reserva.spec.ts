@@ -2,7 +2,7 @@ import { VinculoMorador } from '../../usuarios/enums/vinculo-morador.enum';
 import { LimiteTipo } from '../enums/limite-tipo.enum';
 import { ModoEspaco } from '../enums/modo-espaco.enum';
 import { QuemPodeReservar } from '../enums/quem-pode-reservar.enum';
-import { CodigoRecusaReserva } from '../reservas.constants';
+import { CodigoRecusaReserva, DATA_SEM_TERMINO } from '../reservas.constants';
 import { BloqueioRegra } from './bloqueio';
 import {
   avaliarPedido,
@@ -16,6 +16,7 @@ import {
   periodoDoPedido,
   recusaDeAntecedencia,
   recusaDeBloqueio,
+  recusaDeBloqueioDoDia,
   recusaDeDias,
   recusaDeEspaco,
   recusaDeLimite,
@@ -379,24 +380,61 @@ describe('Regras de reserva', () => {
     });
   });
 
-  describe('recusaDeBloqueio', () => {
-    const natal: BloqueioRegra = {
-      uuid_espaco: 'salao',
-      data_inicio: '2026-12-25',
-      data_fim: '2026-12-25',
-      recorrente_anual: true,
-      motivo: 'Natal',
-    };
-    const carnaval: BloqueioRegra = {
-      uuid_espaco: null,
-      data_inicio: '2027-02-05',
-      data_fim: '2027-02-10',
-      recorrente_anual: false,
-      motivo: 'Carnaval',
-    };
+  /** Bloqueio de dia inteiro, todos os dias da vigência (como os da F1). */
+  const bloqueio = (
+    mudancas: Partial<BloqueioRegra> & Pick<BloqueioRegra, 'motivo'>,
+  ): BloqueioRegra => ({
+    uuid_espaco: null,
+    data_inicio: '2027-01-01',
+    data_fim: '2027-01-01',
+    recorrente_anual: false,
+    dias_semana: null,
+    hora_inicio: null,
+    hora_fim: null,
+    ...mudancas,
+  });
 
+  const natal = bloqueio({
+    uuid_espaco: 'salao',
+    data_inicio: '2026-12-25',
+    data_fim: '2026-12-25',
+    recorrente_anual: true,
+    motivo: 'Natal',
+  });
+  const carnaval = bloqueio({
+    data_inicio: '2027-02-05',
+    data_fim: '2027-02-10',
+    motivo: 'Carnaval',
+  });
+
+  /**
+   * Exemplo 1 do cliente (change `bloqueios-recorrentes-por-horario`, card
+   * #279): o salão fechado toda terça e quinta, o dia inteiro, sem término.
+   */
+  const salaoTercaEQuinta = bloqueio({
+    uuid_espaco: 'salao',
+    data_inicio: '2027-01-05',
+    data_fim: DATA_SEM_TERMINO,
+    dias_semana: [2, 4],
+    motivo: 'Manutenção semanal',
+  });
+
+  /** Exemplo 2 do cliente: a quadra seg/qua/sex das 08:00 às 10:00. */
+  const aulasNaQuadra = bloqueio({
+    uuid_espaco: 'quadra-tenis',
+    data_inicio: '2027-01-04',
+    data_fim: DATA_SEM_TERMINO,
+    dias_semana: [1, 3, 5],
+    hora_inicio: '08:00',
+    hora_fim: '10:00',
+    motivo: 'Aulas das crianças',
+  });
+
+  describe('recusaDeBloqueio (dia inteiro, depois a faixa)', () => {
     it('Salão no Natal: 400 DATA_BLOQUEADA com o motivo', () => {
-      expect(recusaDeBloqueio(SALAO, '2027-12-25', [natal, carnaval])).toEqual({
+      expect(
+        recusaDeBloqueio(SALAO, diaInteiro('2027-12-25'), [natal, carnaval]),
+      ).toEqual({
         status: 400,
         codigo: CodigoRecusaReserva.DATA_BLOQUEADA,
         mensagem:
@@ -406,7 +444,10 @@ describe('Regras de reserva', () => {
 
     it('bloqueio geral vale para a quadra', () => {
       expect(
-        recusaDeBloqueio(QUADRA, '2027-02-08', [natal, carnaval]),
+        recusaDeBloqueio(QUADRA, bloco('2027-02-08', '08:00', '09:00'), [
+          natal,
+          carnaval,
+        ]),
       ).toMatchObject({
         codigo: CodigoRecusaReserva.DATA_BLOQUEADA,
         mensagem: expect.stringContaining('Motivo: Carnaval'),
@@ -415,7 +456,120 @@ describe('Regras de reserva', () => {
 
     it('bloqueio do salão não vale para a quadra', () => {
       expect(
-        recusaDeBloqueio(QUADRA, '2027-12-25', [natal, carnaval]),
+        recusaDeBloqueio(QUADRA, bloco('2027-12-25', '08:00', '09:00'), [
+          natal,
+          carnaval,
+        ]),
+      ).toBeNull();
+    });
+
+    it('Quadra no horário da aula (sexta, 09:00): 400 DATA_BLOQUEADA com a faixa, a data e o motivo', () => {
+      expect(
+        recusaDeBloqueio(QUADRA, bloco('2027-03-12', '09:00', '10:00'), [
+          aulasNaQuadra,
+        ]),
+      ).toEqual({
+        status: 400,
+        codigo: CodigoRecusaReserva.DATA_BLOQUEADA,
+        mensagem:
+          'O espaço "Quadra de tênis" não aceita reservas das 08:00 às 10:00 em 12/03/2027. Motivo: Aulas das crianças',
+      });
+    });
+
+    it('bloco que encosta na faixa (10:00) e dia sem aula (quinta): nenhuma recusa', () => {
+      expect(
+        recusaDeBloqueio(QUADRA, bloco('2027-03-12', '10:00', '11:00'), [
+          aulasNaQuadra,
+        ]),
+      ).toBeNull();
+      expect(
+        recusaDeBloqueio(QUADRA, bloco('2027-03-11', '08:00', '09:00'), [
+          aulasNaQuadra,
+        ]),
+      ).toBeNull();
+    });
+
+    it('faixa com as horas como o banco devolve (HH:MM:SS): a mensagem sai em HH:MM', () => {
+      const doBanco = {
+        ...aulasNaQuadra,
+        hora_inicio: '08:00:00',
+        hora_fim: '10:00:00',
+      };
+      expect(
+        recusaDeBloqueio(QUADRA, bloco('2027-03-12', '08:00', '09:00'), [
+          doBanco,
+        ])?.mensagem,
+      ).toContain('das 08:00 às 10:00 em 12/03/2027');
+    });
+
+    it('o dia inteiro vem antes da faixa: com os dois, a mensagem do dia', () => {
+      const geralNaSexta = bloqueio({
+        data_inicio: '2027-03-12',
+        data_fim: '2027-03-12',
+        motivo: 'Dedetização',
+      });
+      expect(
+        recusaDeBloqueio(QUADRA, bloco('2027-03-12', '08:00', '09:00'), [
+          aulasNaQuadra,
+          geralNaSexta,
+        ])?.mensagem,
+      ).toBe(
+        'O espaço "Quadra de tênis" não aceita reservas em 12/03/2027. Motivo: Dedetização',
+      );
+    });
+
+    it('Salão numa terça (semanal de dia inteiro): 400 com o motivo; numa quarta, nenhuma recusa', () => {
+      expect(
+        recusaDeBloqueio(SALAO, diaInteiro('2027-03-16'), [salaoTercaEQuinta]),
+      ).toEqual({
+        status: 400,
+        codigo: CodigoRecusaReserva.DATA_BLOQUEADA,
+        mensagem:
+          'O espaço "Salão de festas" não aceita reservas em 16/03/2027. Motivo: Manutenção semanal',
+      });
+      expect(
+        recusaDeBloqueio(SALAO, diaInteiro('2027-03-17'), [salaoTercaEQuinta]),
+      ).toBeNull();
+    });
+
+    it('faixa num espaço que deixou de ser de horário: fecha o dia inteiro (D3)', () => {
+      const faixaNoSalao = { ...aulasNaQuadra, uuid_espaco: 'salao' };
+      expect(
+        recusaDeBloqueio(SALAO, diaInteiro('2027-03-12'), [faixaNoSalao]),
+      ).toEqual({
+        status: 400,
+        codigo: CodigoRecusaReserva.DATA_BLOQUEADA,
+        mensagem:
+          'O espaço "Salão de festas" não aceita reservas em 12/03/2027. Motivo: Aulas das crianças',
+      });
+    });
+  });
+
+  describe('recusaDeBloqueioDoDia (a data inteira, para a disponibilidade)', () => {
+    it('a faixa não fecha o dia da quadra: ela bloqueia só os blocos', () => {
+      expect(
+        recusaDeBloqueioDoDia(QUADRA, '2027-03-12', [aulasNaQuadra]),
+      ).toBeNull();
+    });
+
+    it('o semanal de dia inteiro fecha o dia, com a mensagem do dia', () => {
+      expect(
+        recusaDeBloqueioDoDia(SALAO, '2027-03-16', [salaoTercaEQuinta]),
+      ).toEqual({
+        status: 400,
+        codigo: CodigoRecusaReserva.DATA_BLOQUEADA,
+        mensagem:
+          'O espaço "Salão de festas" não aceita reservas em 16/03/2027. Motivo: Manutenção semanal',
+      });
+    });
+
+    it('fora do modo horário, a faixa fecha o dia (D3)', () => {
+      const faixaNoSalao = { ...aulasNaQuadra, uuid_espaco: 'salao' };
+      expect(
+        recusaDeBloqueioDoDia(SALAO, '2027-03-12', [faixaNoSalao]),
+      ).toMatchObject({ codigo: CodigoRecusaReserva.DATA_BLOQUEADA });
+      expect(
+        recusaDeBloqueioDoDia(SALAO, '2027-03-11', [faixaNoSalao]),
       ).toBeNull();
     });
   });
@@ -684,15 +838,22 @@ describe('Regras de reserva', () => {
         'bloqueio',
         {
           bloqueios: [
-            {
-              uuid_espaco: null,
+            bloqueio({
               data_inicio: '2027-03-11',
               data_fim: '2027-03-11',
-              recorrente_anual: false,
               motivo: 'Dedetização',
-            },
+            }),
           ],
           ocupadasNoDia: [bloco('2027-03-11', '08:00', '09:00')],
+        },
+        CodigoRecusaReserva.DATA_BLOQUEADA,
+      ],
+      [
+        'faixa bloqueada antes da sobreposição',
+        {
+          pedido: { data: '2027-03-12', hora_inicio: '08:00' },
+          bloqueios: [aulasNaQuadra],
+          ocupadasNoDia: [bloco('2027-03-12', '08:00', '09:00')],
         },
         CodigoRecusaReserva.DATA_BLOQUEADA,
       ],
@@ -713,6 +874,79 @@ describe('Regras de reserva', () => {
       expect(avaliarPedido(contexto(mudancas))).toMatchObject({
         ok: false,
         recusa: { codigo },
+      });
+    });
+
+    /**
+     * Bloqueios semanais e por faixa (change
+     * `bloqueios-recorrentes-por-horario`, card #279, tarefa 1.4, design D4).
+     */
+    describe('bloqueio semanal e por faixa', () => {
+      it('Quadra no horário da aula: o pedido da sexta às 08:00 é recusado com 400 DATA_BLOQUEADA e a faixa', () => {
+        expect(
+          avaliarPedido(
+            contexto({
+              pedido: { data: '2027-03-12', hora_inicio: '08:00' },
+              bloqueios: [aulasNaQuadra],
+            }),
+          ),
+        ).toEqual({
+          ok: false,
+          recusa: {
+            status: 400,
+            codigo: CodigoRecusaReserva.DATA_BLOQUEADA,
+            mensagem:
+              'O espaço "Quadra de tênis" não aceita reservas das 08:00 às 10:00 em 12/03/2027. Motivo: Aulas das crianças',
+          },
+        });
+      });
+
+      it.each(['07:00', '10:00'])(
+        'o bloco vizinho da faixa (%s) é aceito',
+        (hora) => {
+          expect(
+            avaliarPedido(
+              contexto({
+                pedido: { data: '2027-03-12', hora_inicio: hora },
+                bloqueios: [aulasNaQuadra],
+              }),
+            ),
+          ).toMatchObject({ ok: true, periodo: { data: '2027-03-12' } });
+        },
+      );
+
+      it('o mesmo horário num dia sem aula (quinta) é aceito', () => {
+        expect(
+          avaliarPedido(
+            contexto({
+              pedido: { data: '2027-03-11', hora_inicio: '08:00' },
+              bloqueios: [aulasNaQuadra],
+            }),
+          ),
+        ).toEqual({ ok: true, periodo: bloco('2027-03-11', '08:00', '09:00') });
+      });
+
+      it('Salão numa terça (semanal de dia inteiro): 400 DATA_BLOQUEADA; numa quarta, aceito', () => {
+        const doSalao = (data: string) =>
+          contexto({
+            espaco: SALAO,
+            pedido: { data },
+            bloqueios: [salaoTercaEQuinta],
+          });
+
+        expect(avaliarPedido(doSalao('2027-03-16'))).toEqual({
+          ok: false,
+          recusa: {
+            status: 400,
+            codigo: CodigoRecusaReserva.DATA_BLOQUEADA,
+            mensagem:
+              'O espaço "Salão de festas" não aceita reservas em 16/03/2027. Motivo: Manutenção semanal',
+          },
+        });
+        expect(avaliarPedido(doSalao('2027-03-17'))).toEqual({
+          ok: true,
+          periodo: diaInteiro('2027-03-17'),
+        });
       });
     });
   });

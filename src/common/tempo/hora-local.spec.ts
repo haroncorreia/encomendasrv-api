@@ -2,6 +2,7 @@ import {
   dataDoBanco,
   agoraLocal,
   dataHoraLocal,
+  diaDaSemana,
   diasEntre,
   ehDataValida,
   horaDosMinutos,
@@ -198,6 +199,46 @@ describe('hora-local', () => {
       ['2031-03-10', 0, '2031-03-10'],
     ])('%s %i meses = %s', (data, meses, esperado) => {
       expect(somarMeses(data, meses)).toBe(esperado);
+    });
+  });
+
+  /**
+   * Dia da semana de uma data pura (change `bloqueios-recorrentes-por-horario`,
+   * card #279, design D3): o bloqueio semanal confere o dia da data local do
+   * condomínio, que não pode mudar com o fuso do processo.
+   */
+  describe('diaDaSemana(data)', () => {
+    it.each<[string, number]>([
+      ['2027-01-03', 0],
+      ['2027-01-04', 1],
+      ['2027-01-05', 2],
+      ['2027-01-07', 4],
+      ['2027-01-09', 6],
+      ['2028-02-29', 2],
+      ['9999-12-31', 5],
+    ])('%s: %i (0 = domingo … 6 = sábado)', (data, esperado) => {
+      expect(diaDaSemana(data)).toBe(esperado);
+    });
+
+    it.each(['Pacific/Kiritimati', 'Pacific/Pago_Pago', 'America/Rio_Branco'])(
+      'com o processo em %s, terça continua terça',
+      (fuso) => {
+        const original = process.env.TZ;
+        process.env.TZ = fuso;
+        try {
+          expect(diaDaSemana('2027-01-05')).toBe(2);
+        } finally {
+          if (original === undefined) {
+            delete process.env.TZ;
+          } else {
+            process.env.TZ = original;
+          }
+        }
+      },
+    );
+
+    it('data fora do formato AAAA-MM-DD: RangeError', () => {
+      expect(() => diaDaSemana('05/01/2027')).toThrow(RangeError);
     });
   });
 });

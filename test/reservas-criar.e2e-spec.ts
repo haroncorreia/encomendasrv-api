@@ -442,6 +442,122 @@ describe('Reservas: criar (e2e)', () => {
     });
   });
 
+  /**
+   * Bloqueio semanal e por faixa de horário (change
+   * `bloqueios-recorrentes-por-horario`, card #279, tarefa 3.2, design D4,
+   * spec `reservas-de-espacos`, "Datas bloqueadas"). Hoje (relógio padrão) é
+   * segunda, 10/03/2031.
+   */
+  describe('bloqueio semanal e por faixa de horário (card #279)', () => {
+    let quadraAulas: string;
+    let salaoSemanal: string;
+
+    beforeAll(async () => {
+      quadraAulas = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: 'Criar quadra das aulas',
+      });
+      salaoSemanal = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: 'Criar salão semanal',
+        modo: 'dia_inteiro',
+        hora_abertura: null,
+        hora_fechamento: null,
+        duracao_bloco_minutos: null,
+        antecedencia_min_dias: 2,
+        antecedencia_max_dias: 150,
+        limite_tipo: 'reservas_ativas',
+        limite_valor: 1,
+        quem_pode_reservar: 'proprietario_e_locatario',
+      });
+
+      await inserirBloqueioE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        uuidEspaco: quadraAulas,
+        dataInicio: '2031-03-10',
+        dataFim: '9999-12-31',
+        diasSemana: [1, 3, 5],
+        horaInicio: '08:00',
+        horaFim: '10:00',
+        motivo: 'Aulas das crianças',
+      });
+      await inserirBloqueioE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        uuidEspaco: salaoSemanal,
+        dataInicio: '2031-03-11',
+        dataFim: '9999-12-31',
+        diasSemana: [2, 4],
+        motivo: 'Manutenção semanal',
+      });
+    });
+
+    it.each(['08:00', '09:00'])(
+      'Quadra no horário da aula: a segunda às %s dá 400 DATA_BLOQUEADA com a faixa e o motivo, sem gravar',
+      async (hora) => {
+        const res = await reservar(moradorU1, {
+          uuid_espaco: quadraAulas,
+          data: '2031-03-17',
+          hora_inicio: hora,
+        }).expect(400);
+
+        expect(res.body).toEqual({
+          statusCode: 400,
+          error: 'Bad Request',
+          codigo: 'DATA_BLOQUEADA',
+          message:
+            'O espaço "Criar quadra das aulas" não aceita reservas das 08:00 às 10:00 em 17/03/2031. Motivo: Aulas das crianças',
+        });
+        expect(
+          await reservasDoEspaco(quadraAulas).where({ data: '2031-03-17' }),
+        ).toEqual([]);
+      },
+    );
+
+    it('o bloco vizinho da faixa (10:00) é aceito: 201', async () => {
+      const res = await reservar(moradorU1, {
+        uuid_espaco: quadraAulas,
+        data: '2031-03-17',
+        hora_inicio: '10:00',
+      }).expect(201);
+
+      expect(res.body).toMatchObject({
+        data: '2031-03-17',
+        hora_inicio: '10:00',
+        hora_fim: '11:00',
+        status: 'confirmada',
+      });
+    });
+
+    it('a mesma hora num dia sem aula (terça) é aceita: 201', async () => {
+      await reservar(moradorU2, {
+        uuid_espaco: quadraAulas,
+        data: '2031-03-18',
+        hora_inicio: '08:00',
+      }).expect(201);
+    });
+
+    it('Salão numa terça (semanal de dia inteiro): 400 DATA_BLOQUEADA com o motivo; numa quarta, 201', async () => {
+      const res = await reservar(moradorU1, {
+        uuid_espaco: salaoSemanal,
+        data: '2031-03-18',
+      }).expect(400);
+
+      expect(res.body).toMatchObject({
+        codigo: 'DATA_BLOQUEADA',
+        message:
+          'O espaço "Criar salão semanal" não aceita reservas em 18/03/2031. Motivo: Manutenção semanal',
+      });
+      expect(
+        await reservasDoEspaco(salaoSemanal).where({ data: '2031-03-18' }),
+      ).toEqual([]);
+
+      await reservar(moradorU1, {
+        uuid_espaco: salaoSemanal,
+        data: '2031-03-19',
+      }).expect(201);
+    });
+  });
+
   it('Horário já ocupado por outra unidade: 409 HORARIO_OCUPADO', async () => {
     await reservar(moradorU2, {
       uuid_espaco: quadraB,

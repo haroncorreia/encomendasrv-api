@@ -163,7 +163,10 @@ export interface ReservadoPor {
 export interface BlocoDisponibilidade {
   hora_inicio: string | null;
   hora_fim: string | null;
-  /** `passado` (já começou), `ocupado` (reserva ativa) ou `livre`. */
+  /**
+   * `passado` (já começou), `ocupado` (reserva ativa ou faixa de horário
+   * bloqueada, com `bloqueado`) ou `livre`.
+   */
   situacao: SituacaoBloco;
   /** Ocupado por reserva ativa da unidade de quem chama (só morador). */
   da_minha_unidade: boolean;
@@ -177,6 +180,16 @@ export interface BlocoDisponibilidade {
    * blocos do espaço com a opção desligada.
    */
   reservado_por: ReservadoPor | null;
+  /**
+   * O bloco ainda não começado sobrepõe uma faixa de horário bloqueada
+   * (change `bloqueios-recorrentes-por-horario`, design D5): sai `ocupado`
+   * (o valor que o app 1.5.0 já entende), com `da_minha_unidade` falso e
+   * `reservado_por` nulo, mesmo com uma reserva de antes do bloqueio nele.
+   * Falso nos demais blocos, inclusive no `passado`.
+   */
+  bloqueado: boolean;
+  /** O motivo do bloqueio do bloco `bloqueado`; nulo nos demais. */
+  motivo_bloqueio: string | null;
 }
 
 /** Resposta de `GET /reservas/espacos/:id/disponibilidade?data=`. */

@@ -38,6 +38,21 @@ const COLUNA_EXIBIR_QUEM_RESERVOU = {
   padrao: '0',
 };
 
+/**
+ * Migration da change `bloqueios-recorrentes-por-horario` (card #279, design
+ * D1): `espaco_bloqueios.dias_semana`, `hora_inicio` e `hora_fim`, o bloqueio
+ * semanal e o por faixa de horário.
+ */
+const SUFIXO_RECORRENCIA_SEMANAL =
+  '_alter_espaco_bloqueios_add_recorrencia_semanal.ts';
+
+/** Como o `information_schema` descreve as colunas da recorrência semanal. */
+const COLUNAS_RECORRENCIA_SEMANAL = {
+  dias_semana: { tipo: 'tinyint(3) unsigned', nula: 'YES', padrao: 'NULL' },
+  hora_inicio: { tipo: 'time', nula: 'YES', padrao: 'NULL' },
+  hora_fim: { tipo: 'time', nula: 'YES', padrao: 'NULL' },
+};
+
 interface ColunaNoBanco {
   coluna: string;
   tipo: string;
@@ -66,6 +81,9 @@ const migracaoDoRegistradaPor = () =>
 
 const migracaoDoExibirQuemReservou = () =>
   migracaoObrigatoria(SUFIXO_EXIBIR_QUEM_RESERVOU);
+
+const migracaoDaRecorrenciaSemanal = () =>
+  migracaoObrigatoria(SUFIXO_RECORRENCIA_SEMANAL);
 
 /**
  * Tabelas novas de espaços, bloqueios (tarefa 2.1) e reservas (tarefa 3.1)
@@ -328,6 +346,8 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
         data_inicio: { tipo: 'date', nula: 'NO', padrao: null },
         data_fim: { tipo: 'date', nula: 'NO', padrao: null },
         recorrente_anual: { tipo: 'tinyint(1)', nula: 'NO', padrao: '0' },
+        // Change `bloqueios-recorrentes-por-horario` (card #279, design D1).
+        ...COLUNAS_RECORRENCIA_SEMANAL,
         motivo: { tipo: 'varchar(255)', nula: 'NO', padrao: null },
         created_at: {
           tipo: 'timestamp',
@@ -422,14 +442,15 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
     // As tabelas desta change criadas depois destas (reservas, na tarefa
     // 3.1) dependem delas: o `down` começa pela última migration aplicada. As
     // colunas `registrada_por` (change `reserva-pela-administracao`), de
-    // `reservas`, e `exibir_quem_reservou` (change
-    // `exibir-quem-reservou-por-espaco`), de `espacos`, saem primeiro e
-    // voltam com o `latest`: se ficassem registradas, o `latest` recriaria a
-    // tabela sem elas.
+    // `reservas`, `exibir_quem_reservou` (change
+    // `exibir-quem-reservou-por-espaco`), de `espacos`, e as da recorrência
+    // semanal (change `bloqueios-recorrentes-por-horario`), de
+    // `espaco_bloqueios`, saem primeiro e voltam com o `latest`: se ficassem
+    // registradas, o `latest` recriaria a tabela sem elas.
     const aplicadas = (await knex('knex_migrations').pluck('name')) as string[];
     const daChange = aplicadas
       .filter((nome) =>
-        /_(create_(espacos|espaco_bloqueios|reservas)_table|alter_reservas_add_registrada_por|alter_espacos_add_exibir_quem_reservou)\.ts$/.test(
+        /_(create_(espacos|espaco_bloqueios|reservas)_table|alter_reservas_add_registrada_por|alter_espacos_add_exibir_quem_reservou|alter_espaco_bloqueios_add_recorrencia_semanal)\.ts$/.test(
           nome,
         ),
       )
@@ -662,6 +683,128 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
       expect((await colunas('espacos')).exibir_quem_reservou).toEqual(
         COLUNA_EXIBIR_QUEM_RESERVOU,
       );
+    });
+  });
+
+  /**
+   * `espaco_bloqueios.dias_semana`, `hora_inicio` e `hora_fim` (change
+   * `bloqueios-recorrentes-por-horario`, card #279, tarefa 1.1, design D1): o
+   * bloqueio semanal (máscara de bits dos dias, 0 = domingo) e o por faixa de
+   * horário. Aditiva: os bloqueios que já existem e o INSERT da API 1.5.0,
+   * que não envia as colunas, ficam com elas nulas (todos os dias da
+   * vigência, o dia inteiro, como hoje); idempotente, como as migrations da
+   * F1.
+   */
+  describe('dias_semana, hora_inicio e hora_fim (bloqueio semanal e por faixa)', () => {
+    const NOMES_DAS_COLUNAS = Object.keys(COLUNAS_RECORRENCIA_SEMANAL);
+
+    /** As colunas da recorrência semanal que existem hoje na tabela. */
+    const colunasDaRecorrencia = async () => {
+      const todas = await colunas('espaco_bloqueios');
+      return Object.fromEntries(
+        Object.entries(todas).filter(([coluna]) =>
+          NOMES_DAS_COLUNAS.includes(coluna),
+        ),
+      );
+    };
+
+    const recorrenciaDo = (uuid: string) =>
+      knex('espaco_bloqueios')
+        .where({ uuid })
+        .first('dias_semana', 'hora_inicio', 'hora_fim');
+
+    /** Bloqueio gravado como a API 1.5.0 grava, sem as colunas novas. */
+    async function inserirBloqueioDa150(
+      uuidCondominio: string,
+      motivo: string,
+    ): Promise<string> {
+      const uuid = randomUUID();
+      await knex('espaco_bloqueios').insert({
+        uuid,
+        uuid_condominio: uuidCondominio,
+        uuid_espaco: null,
+        data_inicio: '2031-02-21',
+        data_fim: '2031-02-26',
+        recorrente_anual: false,
+        motivo,
+        created_by: 'e2e-migracao',
+        updated_by: 'e2e-migracao',
+      });
+      return uuid;
+    }
+
+    it('existe a migration', () => {
+      expect(migracaoDaRecorrenciaSemanal()).toBeDefined();
+    });
+
+    it('TINYINT UNSIGNED e TIME, nulas e sem padrão, logo depois de recorrente_anual', async () => {
+      expect(await colunasDaRecorrencia()).toEqual(COLUNAS_RECORRENCIA_SEMANAL);
+
+      const ordem = Object.keys(await colunas('espaco_bloqueios'));
+      const depoisDoAnual = ordem.indexOf('recorrente_anual');
+      expect(ordem.slice(depoisDoAnual, depoisDoAnual + 5)).toEqual([
+        'recorrente_anual',
+        'dias_semana',
+        'hora_inicio',
+        'hora_fim',
+        'motivo',
+      ]);
+    });
+
+    it('o bloqueio gravado antes da migration e o INSERT da API 1.5.0 ficam com as colunas nulas; o down remove as colunas, e o latest as recria', async () => {
+      const nome = migracaoDaRecorrenciaSemanal();
+      const condominio = await inserirCondominio('recorrencia_semanal');
+
+      await knex.migrate.down({ name: nome });
+      expect(await colunasDaRecorrencia()).toEqual({});
+      expect(await registrada(nome)).toBe(false);
+
+      // Bloqueio gravado pela API 1.5.0, que não conhece as colunas.
+      const antes = await inserirBloqueioDa150(condominio, 'Antes da semanal');
+
+      await knex.migrate.latest();
+
+      expect(await registrada(nome)).toBe(true);
+      expect(await colunasDaRecorrencia()).toEqual(COLUNAS_RECORRENCIA_SEMANAL);
+      const nulas = { dias_semana: null, hora_inicio: null, hora_fim: null };
+      expect(await recorrenciaDo(antes)).toEqual(nulas);
+
+      // A 1.5.0 continua no ar durante o deploy: o INSERT dela, sem as
+      // colunas, grava nulo nelas.
+      const depois = await inserirBloqueioDa150(
+        condominio,
+        'Depois da semanal',
+      );
+      expect(await recorrenciaDo(depois)).toEqual(nulas);
+    });
+
+    it('retomada: com só a primeira coluna criada e a migration sem registro, o latest cria as que faltam e a registra', async () => {
+      const nome = migracaoDaRecorrenciaSemanal();
+      // Estado de uma execução que caiu depois de criar `dias_semana`.
+      await knex.schema.alterTable('espaco_bloqueios', (table) => {
+        table.dropColumn('hora_fim');
+        table.dropColumn('hora_inicio');
+      });
+      await knex('knex_migrations').where({ name: nome }).del();
+
+      await knex.migrate.latest();
+
+      expect(await registrada(nome)).toBe(true);
+      expect(await colunasDaRecorrencia()).toEqual(COLUNAS_RECORRENCIA_SEMANAL);
+    });
+
+    it('rollback interrompido: sem parte das colunas, o down remove o resto sem falhar', async () => {
+      const nome = migracaoDaRecorrenciaSemanal();
+      await knex.schema.alterTable('espaco_bloqueios', (table) => {
+        table.dropColumn('hora_fim');
+      });
+
+      await knex.migrate.down({ name: nome });
+      expect(await registrada(nome)).toBe(false);
+      expect(await colunasDaRecorrencia()).toEqual({});
+
+      await knex.migrate.latest();
+      expect(await colunasDaRecorrencia()).toEqual(COLUNAS_RECORRENCIA_SEMANAL);
     });
   });
 });

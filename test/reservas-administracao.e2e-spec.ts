@@ -102,6 +102,8 @@ describe('Reservas: reserva pela administração (e2e)', () => {
   let churrasqueiraB: string;
   let inativoB: string;
   let quadraA: string;
+  /** Quadra com aula seg/qua/sex das 08:00 às 10:00 (card #279). */
+  let quadraAulasB: string;
 
   const http = () => request(app.getHttpServer());
   const reservarEmNome = (token: string, corpo: object) =>
@@ -212,6 +214,22 @@ describe('Reservas: reserva pela administração (e2e)', () => {
       uuidEspaco: areiaB,
       dataInicio: '2031-03-20',
       motivo: 'Torneio',
+    });
+
+    // Change `bloqueios-recorrentes-por-horario` (card #279): faixa semanal.
+    quadraAulasB = await inserirEspacoE2E(knex, registro, {
+      ...doB,
+      nome: 'Adm quadra das aulas',
+    });
+    await inserirBloqueioE2E(knex, registro, {
+      uuidCondominio: fx.condominioB.uuid,
+      uuidEspaco: quadraAulasB,
+      dataInicio: '2031-03-10',
+      dataFim: '9999-12-31',
+      diasSemana: [1, 3, 5],
+      horaInicio: '08:00',
+      horaFim: '10:00',
+      motivo: 'Aulas das crianças',
     });
   });
 
@@ -463,6 +481,17 @@ describe('Reservas: reserva pela administração (e2e)', () => {
         'DATA_BLOQUEADA',
       ],
       [
+        'faixa de horário bloqueada (aula na quadra, card #279)',
+        () => ({ token: tokenMoradorU1, uuid: moradorU1.uuid }),
+        () => ({
+          uuid_espaco: quadraAulasB,
+          data: '2031-03-17',
+          hora_inicio: '09:00',
+        }),
+        400,
+        'DATA_BLOQUEADA',
+      ],
+      [
         'hora fora dos blocos',
         () => ({ token: tokenMoradorU1, uuid: moradorU1.uuid }),
         () => ({
@@ -503,6 +532,32 @@ describe('Reservas: reserva pela administração (e2e)', () => {
         expect(await reservasNoDia(corpo.uuid_espaco, corpo.data)).toEqual([]);
       },
     );
+
+    it('Quadra no horário da aula: a reserva pela administração na faixa dá 400 DATA_BLOQUEADA com o horário e o motivo, sem gravar; o bloco vizinho é aceito (card #279)', async () => {
+      const naFaixa = await reservarEmNome(fx.tokens.adminB, {
+        uuid_morador: moradorU1.uuid,
+        uuid_espaco: quadraAulasB,
+        data: '2031-03-17',
+        hora_inicio: '08:00',
+      }).expect(400);
+
+      expect(naFaixa.body).toEqual({
+        statusCode: 400,
+        error: 'Bad Request',
+        codigo: 'DATA_BLOQUEADA',
+        message:
+          'O espaço "Adm quadra das aulas" não aceita reservas das 08:00 às 10:00 em 17/03/2031. Motivo: Aulas das crianças',
+      });
+      expect(await reservasNoDia(quadraAulasB, '2031-03-17')).toEqual([]);
+
+      await reservarEmNome(fx.tokens.adminB, {
+        uuid_morador: moradorU1.uuid,
+        uuid_espaco: quadraAulasB,
+        data: '2031-03-17',
+        hora_inicio: '10:00',
+      }).expect(201);
+      expect(await reservasNoDia(quadraAulasB, '2031-03-17')).toHaveLength(1);
+    });
 
     it('Limite da unidade do morador: a segunda hora no mesmo dia dá o mesmo 409 LIMITE_RESERVAS_UNIDADE da reserva do morador', async () => {
       await reservarEmNome(fx.tokens.adminB, {

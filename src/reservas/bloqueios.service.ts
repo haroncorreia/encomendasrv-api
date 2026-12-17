@@ -20,15 +20,23 @@ import {
   itemDeAgenda,
   LinhaReservaComRelacoes,
   ordenarPorData,
+  periodoDaLinha,
 } from './consulta-reservas';
 import { CreateBloqueioDto } from './dto/create-bloqueio.dto';
+import { ModoEspaco } from './enums/modo-espaco.enum';
 import { STATUS_ATIVOS } from './enums/status-reserva.enum';
 import { EspacosService } from './espacos.service';
 import { Bloqueio, BloqueioResposta } from './interfaces/bloqueio.interface';
 import { Espaco } from './interfaces/espaco.interface';
 import { ReservaAgendaItem } from './interfaces/reserva.interface';
-import { bloqueioCobreData } from './regras/bloqueio';
 import {
+  bloqueioCobrePeriodo,
+  diasParaMascara,
+  mascaraParaDias,
+} from './regras/bloqueio';
+import { horaCurta } from './regras/configuracao-espaco';
+import {
+  DATA_SEM_TERMINO,
   MENSAGEM_403_USAR_ESPACO,
   MENSAGEM_SUPER_SEM_CONDOMINIO,
 } from './reservas.constants';
@@ -52,19 +60,57 @@ const MENSAGEM_400_FIM_ANTES_DO_INICIO =
 const MENSAGEM_400_ESPACO_DE_OUTRO_CONDOMINIO =
   'O espaço informado não pertence ao condomínio informado.';
 
+/**
+ * Recusas do bloqueio semanal e por faixa que não cabem no DTO (change
+ * `bloqueios-recorrentes-por-horario`, design D6): a faixa depende do modo
+ * do espaço.
+ */
+const MENSAGEM_400_ANUAL_E_SEMANAL =
+  'O bloqueio não pode ser anual e semanal ao mesmo tempo.';
+
+const MENSAGEM_400_FAIXA_SO_EM_HORARIO =
+  'A faixa de horário só vale para o bloqueio de um espaço reservado por horário.';
+
 /** Bloqueio com o nome do espaço, como a consulta devolve. */
 type LinhaBloqueio = Bloqueio & { espaco_nome: string | null };
 
-/** O que a auditoria registra de um bloqueio removido. */
-export type BloqueioRemovido = Pick<
+/** Vigência, repetição e faixa do bloqueio, como a resposta as mostra. */
+type PeriodoDoBloqueio = Pick<
   BloqueioResposta,
-  'data_inicio' | 'data_fim' | 'motivo'
+  | 'data_inicio'
+  | 'data_fim'
+  | 'recorrente_anual'
+  | 'dias_semana'
+  | 'hora_inicio'
+  | 'hora_fim'
 >;
+
+/**
+ * O que a auditoria registra de um bloqueio removido: o período, com os dias
+ * e a faixa (design D8), e o motivo.
+ */
+export type BloqueioRemovido = PeriodoDoBloqueio &
+  Pick<BloqueioResposta, 'motivo'>;
 
 /** Resposta da criação: o bloqueio e as reservas ativas que caem nele. */
 export type BloqueioCriado = BloqueioResposta & {
   conflitos: ReservaAgendaItem[];
 };
+
+/**
+ * Datas como AAAA-MM-DD, a máscara dos dias como a lista deles e as horas
+ * como HH:MM (design D1).
+ */
+function periodoDoBloqueio(linha: Bloqueio): PeriodoDoBloqueio {
+  return {
+    data_inicio: dataDoBanco(linha.data_inicio),
+    data_fim: dataDoBanco(linha.data_fim),
+    recorrente_anual: Boolean(linha.recorrente_anual),
+    dias_semana: mascaraParaDias(linha.dias_semana),
+    hora_inicio: horaCurta(linha.hora_inicio),
+    hora_fim: horaCurta(linha.hora_fim),
+  };
+}
 
 function normalizarBloqueio(linha: LinhaBloqueio): BloqueioResposta {
   return {
@@ -75,9 +121,7 @@ function normalizarBloqueio(linha: LinhaBloqueio): BloqueioResposta {
       linha.uuid_espaco === null
         ? null
         : { uuid: linha.uuid_espaco, nome: linha.espaco_nome ?? '' },
-    data_inicio: dataDoBanco(linha.data_inicio),
-    data_fim: dataDoBanco(linha.data_fim),
-    recorrente_anual: Boolean(linha.recorrente_anual),
+    ...periodoDoBloqueio(linha),
     motivo: linha.motivo,
     created_at: linha.created_at,
     created_by: linha.created_by,
@@ -90,7 +134,8 @@ function normalizarBloqueio(linha: LinhaBloqueio): BloqueioResposta {
  * Bloqueios de datas (change `reservas-de-espacos`, design D3, specs
  * `espacos-reservaveis` e `isolamento-multitenant-reservas`): só admin e
  * super, no próprio condomínio. Criar não cancela reservas: a resposta lista
- * as ativas que caem no período, para o admin decidir.
+ * as ativas que caem no período, para o admin decidir. O bloqueio pode ser
+ * semanal e por faixa de horário (change `bloqueios-recorrentes-por-horario`).
  */
 @Injectable()
 export class BloqueiosService {
@@ -158,6 +203,12 @@ export class BloqueiosService {
    * transação, como a criação de reserva (design D4): uma reserva simultânea
    * ou vê o bloqueio e é recusada, ou é gravada antes e sai nos conflitos.
    * Por isso a escolha do condomínio é lida fora da transação.
+   *
+   * O semanal (`dias_semana`) sem `data_fim` vale sem término e grava
+   * `DATA_SEM_TERMINO`; o que não é semanal, sem `data_fim`, continua de um
+   * dia só. O semanal não pode ser anual, e a faixa de horário só vale no
+   * bloqueio de um espaço do modo `horario` (400 nos dois casos; change
+   * `bloqueios-recorrentes-por-horario`, design D2 e D6).
    */
   async criar(
     dto: CreateBloqueioDto,
@@ -189,9 +240,20 @@ export class BloqueiosService {
       throw new BadRequestException(MENSAGEM_400_ESPACO_DE_OUTRO_CONDOMINIO);
     }
 
-    const dataFim = dto.data_fim ?? dto.data_inicio;
+    const semanal = Boolean(dto.dias_semana);
+    // O DTO garante as duas horas ou nenhuma.
+    const comFaixa = Boolean(dto.hora_inicio && dto.hora_fim);
+
+    const dataFim =
+      dto.data_fim ?? (semanal ? DATA_SEM_TERMINO : dto.data_inicio);
     if (dataFim < dto.data_inicio) {
       throw new BadRequestException(MENSAGEM_400_FIM_ANTES_DO_INICIO);
+    }
+    if (semanal && dto.recorrente_anual) {
+      throw new BadRequestException(MENSAGEM_400_ANUAL_E_SEMANAL);
+    }
+    if (comFaixa && espaco?.modo !== ModoEspaco.HORARIO) {
+      throw new BadRequestException(MENSAGEM_400_FAIXA_SO_EM_HORARIO);
     }
 
     if (!espaco) {
@@ -224,6 +286,9 @@ export class BloqueiosService {
       data_inicio: dto.data_inicio,
       data_fim: dataFim,
       recorrente_anual: dto.recorrente_anual ?? false,
+      dias_semana: dto.dias_semana ? diasParaMascara(dto.dias_semana) : null,
+      hora_inicio: comFaixa ? dto.hora_inicio : null,
+      hora_fim: comFaixa ? dto.hora_fim : null,
       motivo: dto.motivo,
       created_by: user.email,
       updated_by: user.email,
@@ -243,7 +308,10 @@ export class BloqueiosService {
   /**
    * Reservas ativas (pendentes ou confirmadas), de hoje em diante na data do
    * condomínio, que caem no bloqueio: do espaço, ou de todos os espaços do
-   * condomínio no bloqueio geral.
+   * condomínio no bloqueio geral; no semanal, só nos dias marcados, e, com
+   * faixa, só as que a sobrepõem (change `bloqueios-recorrentes-por-horario`,
+   * design D7). O semanal sem término não varre nada a mais: as reservas só
+   * existem até a antecedência máxima dos espaços.
    */
   private async conflitos(
     bloqueio: BloqueioResposta,
@@ -272,7 +340,7 @@ export class BloqueiosService {
     )) as LinhaReservaComRelacoes[];
 
     return linhas
-      .filter((linha) => bloqueioCobreData(bloqueio, dataDoBanco(linha.data)))
+      .filter((linha) => bloqueioCobrePeriodo(bloqueio, periodoDaLinha(linha)))
       .map((linha) => itemDeAgenda(linha, user, agora));
   }
 
@@ -303,10 +371,6 @@ export class BloqueiosService {
 
     await trx(TABELA).where({ uuid }).del();
 
-    return {
-      data_inicio: dataDoBanco(bloqueio.data_inicio),
-      data_fim: dataDoBanco(bloqueio.data_fim),
-      motivo: bloqueio.motivo,
-    };
+    return { ...periodoDoBloqueio(bloqueio), motivo: bloqueio.motivo };
   }
 }

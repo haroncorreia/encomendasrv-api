@@ -52,7 +52,13 @@ const CAMPOS_BLOCO = [
   'da_minha_unidade',
   // Change `exibir-quem-reservou-por-espaco` (card #280).
   'reservado_por',
+  // Change `bloqueios-recorrentes-por-horario` (card #279, design D5).
+  'bloqueado',
+  'motivo_bloqueio',
 ];
+
+/** Bloco fora de faixa bloqueada (card #279, design D5). */
+const SEM_BLOQUEIO = { bloqueado: false, motivo_bloqueio: null };
 
 const MENSAGEM_403_OUTRO_CONDOMINIO =
   'Seu perfil não possui permissão para acessar espaços de outro condomínio.';
@@ -75,6 +81,8 @@ interface Bloco {
   situacao: 'livre' | 'ocupado' | 'passado';
   da_minha_unidade: boolean;
   reservado_por: ReservadoPor | null;
+  bloqueado: boolean;
+  motivo_bloqueio: string | null;
 }
 
 /**
@@ -286,6 +294,7 @@ describe('Reservas: disponibilidade (e2e)', () => {
       situacao: 'livre',
       da_minha_unidade: false,
       reservado_por: null,
+      ...SEM_BLOQUEIO,
     });
     expect(blocoDas(blocos, '08:00')).toEqual({
       hora_inicio: '08:00',
@@ -293,6 +302,7 @@ describe('Reservas: disponibilidade (e2e)', () => {
       situacao: 'ocupado',
       da_minha_unidade: false,
       reservado_por: null,
+      ...SEM_BLOQUEIO,
     });
     expect(blocoDas(blocos, '09:00')).toMatchObject({
       situacao: 'ocupado',
@@ -652,6 +662,7 @@ describe('Reservas: disponibilidade (e2e)', () => {
         situacao: 'ocupado',
         da_minha_unidade: false,
         reservado_por: doU2(),
+        ...SEM_BLOQUEIO,
       });
       // O da própria unidade também diz quem reservou.
       expect(blocoDas(blocos, '09:00')).toEqual({
@@ -664,6 +675,7 @@ describe('Reservas: disponibilidade (e2e)', () => {
           unidade: unidadeU1,
           aguardando_aprovacao: false,
         },
+        ...SEM_BLOQUEIO,
       });
       // A cancelada não ocupa, e o bloco livre não diz nada.
       expect(blocoDas(blocos, '10:00')).toMatchObject({
@@ -803,6 +815,7 @@ describe('Reservas: disponibilidade (e2e)', () => {
           situacao: 'ocupado',
           da_minha_unidade: false,
           reservado_por: doU2(),
+          ...SEM_BLOQUEIO,
         },
       ]);
     });
@@ -824,6 +837,7 @@ describe('Reservas: disponibilidade (e2e)', () => {
         situacao: 'ocupado',
         da_minha_unidade: false,
         reservado_por: doU2(),
+        ...SEM_BLOQUEIO,
       });
       // Duas reservas no bloco das 14:00: vale a primeira, por hora de
       // início (design D2).
@@ -849,6 +863,7 @@ describe('Reservas: disponibilidade (e2e)', () => {
           unidade: unidadeU1,
           aguardando_aprovacao: false,
         },
+        ...SEM_BLOQUEIO,
       });
     });
 
@@ -865,6 +880,7 @@ describe('Reservas: disponibilidade (e2e)', () => {
         situacao: 'ocupado',
         da_minha_unidade: false,
         reservado_por: doU2(),
+        ...SEM_BLOQUEIO,
       });
     });
 
@@ -893,5 +909,396 @@ describe('Reservas: disponibilidade (e2e)', () => {
         }
       },
     );
+  });
+
+  /**
+   * Bloqueio semanal e por faixa de horário (change
+   * `bloqueios-recorrentes-por-horario`, card #279, tarefa 3.1, design D3 e
+   * D5, spec `reservas-de-espacos`): o semanal de dia inteiro fecha o dia,
+   * como hoje; a faixa deixa o dia reservável e marca só os blocos dela, como
+   * `ocupado` (o valor que o app 1.5.0 já entende), com `bloqueado` e o
+   * motivo. Hoje (relógio padrão) é segunda, 10/03/2031.
+   */
+  describe('bloqueio semanal e por faixa de horário (card #279)', () => {
+    let salaoSemanal: string;
+    let quadraAulas: string;
+    let salaoQueMudou: string;
+
+    const SITUACOES_DO_APP_150 = ['livre', 'ocupado', 'passado'];
+
+    const AULA = {
+      situacao: 'ocupado',
+      da_minha_unidade: false,
+      reservado_por: null,
+      bloqueado: true,
+      motivo_bloqueio: 'Aulas das crianças',
+    };
+
+    const salao = {
+      modo: 'dia_inteiro',
+      hora_abertura: null,
+      hora_fechamento: null,
+      duracao_bloco_minutos: null,
+      antecedencia_min_dias: 2,
+      antecedencia_max_dias: 150,
+      limite_tipo: 'reservas_ativas',
+      quem_pode_reservar: 'proprietario_e_locatario',
+    };
+
+    beforeAll(async () => {
+      const doB = { uuidCondominio: fx.condominioB.uuid };
+
+      salaoSemanal = await inserirEspacoE2E(knex, registro, {
+        ...doB,
+        nome: 'Disp salão semanal',
+        ...salao,
+      });
+      // Com quem reservou à mostra: o bloco bloqueado não o mostra.
+      quadraAulas = await inserirEspacoE2E(knex, registro, {
+        ...doB,
+        nome: 'Disp quadra das aulas',
+        exibir_quem_reservou: true,
+      });
+      salaoQueMudou = await inserirEspacoE2E(knex, registro, {
+        ...doB,
+        nome: 'Disp salão que era quadra',
+        ...salao,
+      });
+
+      // Exemplo 1: o salão toda terça e quinta, sem término.
+      await inserirBloqueioE2E(knex, registro, {
+        ...doB,
+        uuidEspaco: salaoSemanal,
+        dataInicio: '2031-03-11',
+        dataFim: '9999-12-31',
+        diasSemana: [2, 4],
+        motivo: 'Manutenção semanal',
+      });
+      // Exemplo 2: a quadra seg/qua/sex das 08:00 às 10:00, sem término.
+      await inserirBloqueioE2E(knex, registro, {
+        ...doB,
+        uuidEspaco: quadraAulas,
+        dataInicio: '2031-03-10',
+        dataFim: '9999-12-31',
+        diasSemana: [1, 3, 5],
+        horaInicio: '08:00',
+        horaFim: '10:00',
+        motivo: 'Aulas das crianças',
+      });
+      // Faixa de quando o espaço era de horário (design D3).
+      await inserirBloqueioE2E(knex, registro, {
+        ...doB,
+        uuidEspaco: salaoQueMudou,
+        dataInicio: '2031-03-10',
+        dataFim: '9999-12-31',
+        diasSemana: [1],
+        horaInicio: '08:00',
+        horaFim: '10:00',
+        motivo: 'Aulas de quando era quadra',
+      });
+
+      // Reserva da unidade de quem consulta, feita antes do bloqueio.
+      await inserirReservaE2E(knex, registro, {
+        ...doB,
+        uuidEspaco: quadraAulas,
+        uuidUnidade: fx.condominioB.unidade.uuid,
+        uuidUsuario: fx.b.moradorAtivo.uuid,
+        data: '2031-03-17',
+        horaInicio: '09:00:00',
+        horaFim: '10:00:00',
+      });
+    });
+
+    it('Salão numa terça (semanal de dia inteiro): não reservável, DATA_BLOQUEADA e o motivo, como os bloqueios de hoje', async () => {
+      const res = await consultar(
+        moradorU1,
+        salaoSemanal,
+        '?data=2031-03-18',
+      ).expect(200);
+
+      expect(res.body).toMatchObject({
+        reservavel: false,
+        codigo: 'DATA_BLOQUEADA',
+        motivo:
+          'O espaço "Disp salão semanal" não aceita reservas em 18/03/2031. Motivo: Manutenção semanal',
+      });
+      expect(res.body.blocos).toEqual([
+        {
+          hora_inicio: null,
+          hora_fim: null,
+          situacao: 'livre',
+          da_minha_unidade: false,
+          reservado_por: null,
+          ...SEM_BLOQUEIO,
+        },
+      ]);
+    });
+
+    it('Salão numa quarta: reservável e livre', async () => {
+      const res = await consultar(
+        moradorU1,
+        salaoSemanal,
+        '?data=2031-03-19',
+      ).expect(200);
+
+      expect(res.body).toMatchObject({
+        reservavel: true,
+        codigo: null,
+        motivo: null,
+        blocos: [{ situacao: 'livre', ...SEM_BLOQUEIO }],
+      });
+    });
+
+    it('Morador consulta a quadra numa segunda: o dia é reservável; os blocos das 08:00 e das 09:00 saem ocupados e bloqueados, com o motivo, sem quem reservou; os demais com bloqueado falso', async () => {
+      const res = await consultar(
+        moradorU1,
+        quadraAulas,
+        '?data=2031-03-17',
+      ).expect(200);
+
+      expect(res.body).toMatchObject({
+        reservavel: true,
+        codigo: null,
+        motivo: null,
+      });
+      const blocos = res.body.blocos as Bloco[];
+      expect(blocos).toHaveLength(16);
+      for (const bloco of blocos) {
+        expect(Object.keys(bloco).sort()).toEqual([...CAMPOS_BLOCO].sort());
+        expect(SITUACOES_DO_APP_150).toContain(bloco.situacao);
+      }
+      expect(blocoDas(blocos, '08:00')).toEqual({
+        hora_inicio: '08:00',
+        hora_fim: '09:00',
+        ...AULA,
+      });
+      // A reserva da própria unidade, de antes do bloqueio, não aparece: a
+      // faixa prevalece (design D5).
+      expect(blocoDas(blocos, '09:00')).toEqual({
+        hora_inicio: '09:00',
+        hora_fim: '10:00',
+        ...AULA,
+      });
+      // Os blocos que encostam na faixa seguem livres.
+      for (const hora of ['07:00', '10:00']) {
+        expect(blocoDas(blocos, hora)).toMatchObject({
+          situacao: 'livre',
+          ...SEM_BLOQUEIO,
+        });
+      }
+      expect(
+        blocos.filter((b) => b.bloqueado).map((b) => b.hora_inicio),
+      ).toEqual(['08:00', '09:00']);
+    });
+
+    it('a quadra numa terça (dia sem aula): nenhum bloco bloqueado', async () => {
+      const res = await consultar(
+        moradorU1,
+        quadraAulas,
+        '?data=2031-03-18',
+      ).expect(200);
+
+      expect(res.body.reservavel).toBe(true);
+      expect(
+        (res.body.blocos as Bloco[]).every(
+          (b) => b.bloqueado === false && b.motivo_bloqueio === null,
+        ),
+      ).toBe(true);
+    });
+
+    it('Bloco passado continua passado: na segunda às 08:30, o bloco das 08:00 é passado, e o das 09:00, bloqueado', async () => {
+      agora = new Date('2031-03-17T13:30:00Z');
+
+      const res = await consultar(
+        moradorU1,
+        quadraAulas,
+        '?data=2031-03-17',
+      ).expect(200);
+      const blocos = res.body.blocos as Bloco[];
+
+      expect(blocoDas(blocos, '08:00')).toEqual({
+        hora_inicio: '08:00',
+        hora_fim: '09:00',
+        situacao: 'passado',
+        da_minha_unidade: false,
+        reservado_por: null,
+        ...SEM_BLOQUEIO,
+      });
+      expect(blocoDas(blocos, '09:00')).toMatchObject(AULA);
+    });
+
+    it.each<[string, () => string]>([
+      ['admin', () => fx.tokens.adminB],
+      ['super', () => fx.tokens.super],
+    ])(
+      '%s recebe o mesmo bloco bloqueado, sem quem reservou',
+      async (_rotulo, token) => {
+        const res = await consultar(
+          token(),
+          quadraAulas,
+          '?data=2031-03-17',
+        ).expect(200);
+        const blocos = res.body.blocos as Bloco[];
+
+        expect(blocoDas(blocos, '09:00')).toEqual({
+          hora_inicio: '09:00',
+          hora_fim: '10:00',
+          ...AULA,
+        });
+        expect(JSON.stringify(res.body)).not.toContain(fx.b.moradorAtivo.nome);
+      },
+    );
+
+    it('Faixa num espaço que mudou para dia inteiro: o dia todo fica bloqueado nos dias dela (design D3)', async () => {
+      const naSegunda = await consultar(
+        moradorU1,
+        salaoQueMudou,
+        '?data=2031-03-17',
+      ).expect(200);
+
+      expect(naSegunda.body).toMatchObject({
+        reservavel: false,
+        codigo: 'DATA_BLOQUEADA',
+        motivo:
+          'O espaço "Disp salão que era quadra" não aceita reservas em 17/03/2031. Motivo: Aulas de quando era quadra',
+        blocos: [{ situacao: 'livre', ...SEM_BLOQUEIO }],
+      });
+
+      const naTerca = await consultar(
+        moradorU1,
+        salaoQueMudou,
+        '?data=2031-03-18',
+      ).expect(200);
+      expect(naTerca.body.reservavel).toBe(true);
+    });
+
+    /**
+     * Isolamento entre condomínios na leitura dos bloqueios (spec
+     * `isolamento-multitenant-reservas`, revisão do card #279): o bloqueio
+     * geral (sem espaço) vale para todos os espaços do condomínio dele, e só
+     * dele. A regra pura aplica o bloqueio sem espaço a qualquer espaço: quem
+     * separa os condomínios é o filtro por condomínio de `bloqueiosDoEspaco`.
+     */
+    describe('dois condomínios', () => {
+      /** Segunda e terça de uma semana dentro da antecedência de 30 dias. */
+      const SEGUNDA = '2031-03-24';
+      const TERCA = '2031-03-25';
+      const FIM_DA_SEMANA = '2031-03-30';
+
+      /** Quadra do B só destes testes, sem reservas nem bloqueios do B. */
+      let quadraIsolamentoB: string;
+
+      const reservarComoMoradorB = (data: string) =>
+        request(app.getHttpServer())
+          .post('/reservas')
+          .set('Authorization', `Bearer ${moradorU1}`)
+          .send({ uuid_espaco: quadraIsolamentoB, data, hora_inicio: '08:00' });
+
+      beforeAll(async () => {
+        quadraIsolamentoB = await inserirEspacoE2E(knex, registro, {
+          uuidCondominio: fx.condominioB.uuid,
+          nome: 'Disp quadra do isolamento',
+        });
+
+        // Semanal geral do A, o dia inteiro, na segunda daquela semana.
+        await inserirBloqueioE2E(knex, registro, {
+          uuidCondominio: fx.condominioA.uuid,
+          uuidEspaco: null,
+          dataInicio: SEGUNDA,
+          dataFim: FIM_DA_SEMANA,
+          diasSemana: [1],
+          motivo: 'Dedetização geral do A',
+        });
+        // Faixa geral do A na terça, gravada direto no banco: a API só aceita
+        // a faixa no bloqueio de um espaço, mas é a faixa sem espaço que a
+        // regra pura aplicaria a um espaço de outro condomínio.
+        await inserirBloqueioE2E(knex, registro, {
+          uuidCondominio: fx.condominioA.uuid,
+          uuidEspaco: null,
+          dataInicio: SEGUNDA,
+          dataFim: FIM_DA_SEMANA,
+          diasSemana: [2],
+          horaInicio: '08:00',
+          horaFim: '10:00',
+          motivo: 'Faixa geral do A',
+        });
+      });
+
+      it('no próprio A, os dois valem: a segunda fechada e, na terça, os blocos da faixa bloqueados', async () => {
+        const segunda = await consultar(
+          fx.tokens.adminA,
+          quadraA,
+          `?data=${SEGUNDA}`,
+        ).expect(200);
+        expect(segunda.body).toMatchObject({
+          reservavel: false,
+          codigo: 'DATA_BLOQUEADA',
+          motivo:
+            'O espaço "Disp quadra do A" não aceita reservas em 24/03/2031. Motivo: Dedetização geral do A',
+        });
+
+        const terca = await consultar(
+          fx.tokens.adminA,
+          quadraA,
+          `?data=${TERCA}`,
+        ).expect(200);
+        expect(terca.body.reservavel).toBe(true);
+        expect(
+          (terca.body.blocos as Bloco[])
+            .filter((b) => b.bloqueado)
+            .map((b) => [b.hora_inicio, b.motivo_bloqueio]),
+        ).toEqual([
+          ['08:00', 'Faixa geral do A'],
+          ['09:00', 'Faixa geral do A'],
+        ]);
+      });
+
+      it.each([
+        ['na segunda (semanal geral do A, o dia inteiro)', SEGUNDA],
+        ['na terça (faixa geral do A)', TERCA],
+      ])(
+        'Semanal geral do A não fecha o espaço do B %s: o dia é reservável e nenhum bloco é bloqueado',
+        async (_rotulo, data) => {
+          const res = await consultar(
+            moradorU1,
+            quadraIsolamentoB,
+            `?data=${data}`,
+          ).expect(200);
+
+          expect(res.body).toMatchObject({
+            reservavel: true,
+            codigo: null,
+            motivo: null,
+          });
+          const blocos = res.body.blocos as Bloco[];
+          expect(blocos).toHaveLength(16);
+          expect(blocos.filter((b) => b.bloqueado)).toEqual([]);
+          expect(JSON.stringify(res.body)).not.toContain('geral do A');
+        },
+      );
+
+      it.each([
+        ['na segunda (semanal geral do A, o dia inteiro)', SEGUNDA],
+        ['na terça às 08:00 (faixa geral do A)', TERCA],
+      ])(
+        'Morador do B reserva o espaço do B %s: 201, sem DATA_BLOQUEADA',
+        async (_rotulo, data) => {
+          const res = await reservarComoMoradorB(data);
+
+          expect({ status: res.status, codigo: res.body.codigo }).toEqual({
+            status: 201,
+            codigo: undefined,
+          });
+          expect(res.body).toMatchObject({
+            uuid_espaco: quadraIsolamentoB,
+            uuid_unidade: fx.condominioB.unidade.uuid,
+            data,
+            hora_inicio: '08:00',
+            hora_fim: '09:00',
+            status: 'confirmada',
+          });
+        },
+      );
+    });
   });
 });

@@ -36,6 +36,18 @@ const MENSAGEM_403_OUTRO =
 const MENSAGEM_400_SUPER_SEM_CONDOMINIO =
   'Informe o condomínio (uuid_condominio).';
 
+/** Recusas do bloqueio semanal e por faixa (card #279, design D6). */
+const MENSAGEM_400_ANUAL_E_SEMANAL =
+  'O bloqueio não pode ser anual e semanal ao mesmo tempo.';
+const MENSAGEM_400_FAIXA_SO_EM_HORARIO =
+  'A faixa de horário só vale para o bloqueio de um espaço reservado por horário.';
+const MENSAGEM_400_DIAS =
+  'Os dias da semana devem ser uma lista não vazia, sem repetição, de inteiros de 0 (domingo) a 6 (sábado).';
+const MENSAGEM_400_SO_UMA_HORA =
+  'Informe a hora de início e a de fim do bloqueio, ou nenhuma das duas.';
+const MENSAGEM_400_FIM_ANTES_DO_INICIO =
+  'A hora de fim do bloqueio deve ser posterior à hora de início.';
+
 /** Campos do bloqueio na resposta (só admin e super). */
 const CAMPOS_BLOQUEIO = [
   'uuid',
@@ -45,6 +57,10 @@ const CAMPOS_BLOQUEIO = [
   'data_inicio',
   'data_fim',
   'recorrente_anual',
+  // Change `bloqueios-recorrentes-por-horario` (card #279, design D1).
+  'dias_semana',
+  'hora_inicio',
+  'hora_fim',
   'motivo',
   'created_at',
   'created_by',
@@ -575,6 +591,487 @@ describe('Reservas: bloqueios (e2e)', () => {
         motivo: 'Morador não remove',
       });
       await remover(moradorBToken, uuid).expect(403);
+    });
+  });
+
+  /**
+   * Bloqueio semanal e por faixa de horário (change
+   * `bloqueios-recorrentes-por-horario`, card #279, tarefa 2.2, design D1, D2
+   * e D6 a D8, spec `espacos-reservaveis`): os dois exemplos do cliente, a
+   * vigência sem término, as recusas, os campos novos na resposta, os
+   * conflitos e a auditoria. Os espaços são só destes testes, para os
+   * conflitos não verem as reservas dos outros.
+   */
+  describe('bloqueio semanal e por faixa de horário (card #279)', () => {
+    let salaoSemanal: string;
+    let quadraAulas: string;
+
+    /** A linha gravada, com as datas como texto. */
+    const linhaDo = (uuid: string) =>
+      knex('espaco_bloqueios')
+        .where({ uuid })
+        .first(
+          knex.raw("DATE_FORMAT(data_inicio, '%Y-%m-%d') AS data_inicio"),
+          knex.raw("DATE_FORMAT(data_fim, '%Y-%m-%d') AS data_fim"),
+          'dias_semana',
+          'hora_inicio',
+          'hora_fim',
+        );
+
+    const auditoriaDo = (uuid: string) =>
+      knex('auditoria')
+        .where('description', 'like', `%${uuid}%`)
+        .pluck('description');
+
+    beforeAll(async () => {
+      salaoSemanal = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: 'Bloqueios salão semanal B',
+        modo: 'dia_inteiro',
+        hora_abertura: null,
+        hora_fechamento: null,
+        duracao_bloco_minutos: null,
+        antecedencia_min_dias: 2,
+        antecedencia_max_dias: 150,
+        limite_tipo: 'reservas_ativas',
+        quem_pode_reservar: 'proprietario_e_locatario',
+      });
+      quadraAulas = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: 'Bloqueios quadra das aulas B',
+      });
+    });
+
+    it('Exemplo 1: salão toda terça e quinta, o dia inteiro, sem término: 201 com dias_semana [2, 4] e data_fim 9999-12-31; conflitos só nas terças e quintas da vigência; auditoria com os dias', async () => {
+      const terca = await reservaB(salaoSemanal, '2031-11-11');
+      const quinta = await reservaB(salaoSemanal, '2031-11-13');
+      // Não são conflitos: quarta, terça antes do início e terça que já passou.
+      await reservaB(salaoSemanal, '2031-11-12');
+      await reservaB(salaoSemanal, '2031-10-28');
+      await reservaB(salaoSemanal, '2020-11-10');
+
+      const res = registrar(
+        await criar(fx.tokens.adminB, {
+          data_inicio: '2031-11-04',
+          motivo: 'Manutenção semanal',
+          uuid_espaco: salaoSemanal,
+          dias_semana: [4, 2],
+        }).expect(201),
+      );
+
+      expect(Object.keys(res.body as object).sort()).toEqual(
+        [...CAMPOS_BLOQUEIO, 'conflitos'].sort(),
+      );
+      expect(res.body).toMatchObject({
+        uuid_condominio: fx.condominioB.uuid,
+        uuid_espaco: salaoSemanal,
+        espaco: { uuid: salaoSemanal, nome: 'Bloqueios salão semanal B' },
+        data_inicio: '2031-11-04',
+        data_fim: '9999-12-31',
+        recorrente_anual: false,
+        dias_semana: [2, 4],
+        hora_inicio: null,
+        hora_fim: null,
+        motivo: 'Manutenção semanal',
+      });
+      expect(uuidsDos(res.body.conflitos as Conflito[])).toEqual(
+        [terca, quinta].sort(),
+      );
+      expect(await linhaDo(res.body.uuid as string)).toEqual({
+        data_inicio: '2031-11-04',
+        data_fim: '9999-12-31',
+        dias_semana: 20,
+        hora_inicio: null,
+        hora_fim: null,
+      });
+      expect(await auditoriaDo(res.body.uuid as string)).toEqual([
+        `Bloqueio criado: toda terça e quinta, a partir de 2031-11-04, motivo "Manutenção semanal". (uuid: ${res.body.uuid})`,
+      ]);
+    });
+
+    it('Exemplo 2: quadra seg/qua/sex das 08:00 às 10:00, até 31/03: 201 com a faixa; conflitos só nos blocos da faixa, nos dias marcados e na vigência; auditoria com os dias e a faixa', async () => {
+      const bloco = (inicio: string, fim: string) => ({
+        horaInicio: inicio,
+        horaFim: fim,
+      });
+      const segundaOito = await reservaB(
+        quadraAulas,
+        '2031-03-17',
+        bloco('08:00:00', '09:00:00'),
+      );
+      const segundaNove = await reservaB(
+        quadraAulas,
+        '2031-03-17',
+        bloco('09:00:00', '10:00:00'),
+      );
+      const quartaNove = await reservaB(
+        quadraAulas,
+        '2031-03-19',
+        bloco('09:00:00', '10:00:00'),
+      );
+      // Não são conflitos: os blocos que encostam na faixa, a terça (dia não
+      // marcado) e a segunda depois do fim da vigência.
+      await reservaB(quadraAulas, '2031-03-17', bloco('07:00:00', '08:00:00'));
+      await reservaB(quadraAulas, '2031-03-17', bloco('10:00:00', '11:00:00'));
+      await reservaB(quadraAulas, '2031-03-18', bloco('08:00:00', '09:00:00'));
+      await reservaB(quadraAulas, '2031-04-07', bloco('08:00:00', '09:00:00'));
+
+      const res = registrar(
+        await criar(fx.tokens.adminB, {
+          data_inicio: '2031-03-10',
+          data_fim: '2031-03-31',
+          motivo: 'Aulas das crianças',
+          uuid_espaco: quadraAulas,
+          dias_semana: [1, 3, 5],
+          hora_inicio: '08:00',
+          hora_fim: '10:00',
+        }).expect(201),
+      );
+
+      expect(res.body).toMatchObject({
+        uuid_espaco: quadraAulas,
+        data_inicio: '2031-03-10',
+        data_fim: '2031-03-31',
+        recorrente_anual: false,
+        dias_semana: [1, 3, 5],
+        hora_inicio: '08:00',
+        hora_fim: '10:00',
+      });
+      expect(uuidsDos(res.body.conflitos as Conflito[])).toEqual(
+        [segundaOito, segundaNove, quartaNove].sort(),
+      );
+      expect(await linhaDo(res.body.uuid as string)).toEqual({
+        data_inicio: '2031-03-10',
+        data_fim: '2031-03-31',
+        dias_semana: 42,
+        hora_inicio: '08:00:00',
+        hora_fim: '10:00:00',
+      });
+      expect(await auditoriaDo(res.body.uuid as string)).toEqual([
+        `Bloqueio criado: toda segunda, quarta e sexta, 08:00–10:00, de 2031-03-10 a 2031-03-31, motivo "Aulas das crianças". (uuid: ${res.body.uuid})`,
+      ]);
+    });
+
+    it('faixa sem dias da semana e sem data_fim: um dia só, bloqueado só na faixa; conflito só no bloco da faixa', async () => {
+      const dasTres = await reservaB(quadraAulas, '2031-05-06', {
+        horaInicio: '15:00:00',
+        horaFim: '16:00:00',
+      });
+      await reservaB(quadraAulas, '2031-05-06', {
+        horaInicio: '16:00:00',
+        horaFim: '17:00:00',
+      });
+
+      const res = registrar(
+        await criar(fx.tokens.adminB, {
+          data_inicio: '2031-05-06',
+          motivo: 'Manutenção da rede',
+          uuid_espaco: quadraAulas,
+          hora_inicio: '14:00',
+          hora_fim: '16:00',
+        }).expect(201),
+      );
+
+      expect(res.body).toMatchObject({
+        data_inicio: '2031-05-06',
+        data_fim: '2031-05-06',
+        dias_semana: null,
+        hora_inicio: '14:00',
+        hora_fim: '16:00',
+      });
+      expect(uuidsDos(res.body.conflitos as Conflito[])).toEqual([dasTres]);
+      expect(await auditoriaDo(res.body.uuid as string)).toEqual([
+        `Bloqueio criado: 2031-05-06 a 2031-05-06, 14:00–16:00, motivo "Manutenção da rede". (uuid: ${res.body.uuid})`,
+      ]);
+    });
+
+    it('faixa até a meia-noite: o fim 24:00 é gravado e devolvido como 24:00', async () => {
+      const res = registrar(
+        await criar(fx.tokens.adminB, {
+          data_inicio: '2031-05-09',
+          motivo: 'Iluminação em manutenção',
+          uuid_espaco: quadraAulas,
+          dias_semana: [5],
+          hora_inicio: '18:00',
+          hora_fim: '24:00',
+        }).expect(201),
+      );
+
+      expect(res.body).toMatchObject({
+        hora_inicio: '18:00',
+        hora_fim: '24:00',
+      });
+      expect(await linhaDo(res.body.uuid as string)).toMatchObject({
+        hora_inicio: '18:00:00',
+        hora_fim: '24:00:00',
+      });
+    });
+
+    it('não semanal sem data_fim: continua de um dia só, com os campos novos nulos', async () => {
+      const res = registrar(
+        await criar(fx.tokens.adminB, {
+          data_inicio: '2031-05-07',
+          motivo: 'Dia só',
+          uuid_espaco: salaoSemanal,
+        }).expect(201),
+      );
+
+      expect(res.body).toMatchObject({
+        data_inicio: '2031-05-07',
+        data_fim: '2031-05-07',
+        recorrente_anual: false,
+        dias_semana: null,
+        hora_inicio: null,
+        hora_fim: null,
+      });
+    });
+
+    it('Payload antigo (app 1.5.0), idêntico: 201 como antes, com dias_semana, hora_inicio e hora_fim nulos; a auditoria descreve as datas', async () => {
+      const corpo = {
+        data_inicio: '2031-12-25',
+        data_fim: '2031-12-25',
+        motivo: 'Natal do payload antigo',
+        uuid_espaco: salaoSemanal,
+        recorrente_anual: true,
+      };
+
+      const res = registrar(await criar(fx.tokens.adminB, corpo).expect(201));
+
+      expect(Object.keys(res.body as object).sort()).toEqual(
+        [...CAMPOS_BLOQUEIO, 'conflitos'].sort(),
+      );
+      expect(res.body).toMatchObject({
+        ...corpo,
+        espaco: { uuid: salaoSemanal, nome: 'Bloqueios salão semanal B' },
+        dias_semana: null,
+        hora_inicio: null,
+        hora_fim: null,
+      });
+      expect(await linhaDo(res.body.uuid as string)).toEqual({
+        data_inicio: '2031-12-25',
+        data_fim: '2031-12-25',
+        dias_semana: null,
+        hora_inicio: null,
+        hora_fim: null,
+      });
+      expect(await auditoriaDo(res.body.uuid as string)).toEqual([
+        `Bloqueio criado: 2031-12-25 a 2031-12-25, todo ano, motivo "Natal do payload antigo". (uuid: ${res.body.uuid})`,
+      ]);
+    });
+
+    it.each<[string, () => object, string]>([
+      [
+        'Anual e semanal juntos',
+        () => ({
+          uuid_espaco: salaoSemanal,
+          recorrente_anual: true,
+          dias_semana: [2],
+        }),
+        MENSAGEM_400_ANUAL_E_SEMANAL,
+      ],
+      [
+        'faixa num bloqueio geral (sem espaço)',
+        () => ({ dias_semana: [1], hora_inicio: '08:00', hora_fim: '10:00' }),
+        MENSAGEM_400_FAIXA_SO_EM_HORARIO,
+      ],
+      [
+        'Faixa no salão (dia inteiro)',
+        () => ({
+          uuid_espaco: salaoSemanal,
+          dias_semana: [2],
+          hora_inicio: '08:00',
+          hora_fim: '10:00',
+        }),
+        MENSAGEM_400_FAIXA_SO_EM_HORARIO,
+      ],
+      [
+        'dias_semana vazio',
+        () => ({ uuid_espaco: salaoSemanal, dias_semana: [] }),
+        MENSAGEM_400_DIAS,
+      ],
+      [
+        'dias_semana fora de 0 a 6',
+        () => ({ uuid_espaco: salaoSemanal, dias_semana: [7] }),
+        MENSAGEM_400_DIAS,
+      ],
+      [
+        'só uma das horas',
+        () => ({ uuid_espaco: quadraAulas, hora_inicio: '08:00' }),
+        MENSAGEM_400_SO_UMA_HORA,
+      ],
+      [
+        'fim da faixa antes do início',
+        () => ({
+          uuid_espaco: quadraAulas,
+          hora_inicio: '10:00',
+          hora_fim: '08:00',
+        }),
+        MENSAGEM_400_FIM_ANTES_DO_INICIO,
+      ],
+    ])('%s: 400 sem gravar', async (rotulo, mudanca, mensagem) => {
+      const motivo = `Validação #279: ${rotulo}`;
+
+      const res = await criar(fx.tokens.adminB, {
+        data_inicio: '2031-06-03',
+        motivo,
+        ...mudanca(),
+      }).expect(400);
+
+      expect([res.body.message].flat()).toEqual([mensagem]);
+      expect(
+        await knex('espaco_bloqueios').where({ motivo }).first(),
+      ).toBeUndefined();
+    });
+
+    it('GET devolve os campos novos: os dias em ordem e a faixa em HH:MM no semanal; nulos no bloqueio antigo', async () => {
+      const semanal = await inserirBloqueioE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        uuidEspaco: quadraAulas,
+        dataInicio: '2031-09-01',
+        dataFim: '9999-12-31',
+        diasSemana: [5, 1, 3],
+        horaInicio: '18:00',
+        horaFim: '19:30',
+        motivo: 'Treino',
+      });
+      const antigo = await inserirBloqueioE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        uuidEspaco: null,
+        dataInicio: '2031-09-07',
+        motivo: 'Feriado antigo',
+      });
+
+      const res = await listar(fx.tokens.adminB).expect(200);
+      const lista = res.body as Array<Record<string, unknown>>;
+
+      for (const item of lista) {
+        expect(Object.keys(item).sort()).toEqual([...CAMPOS_BLOQUEIO].sort());
+      }
+      expect(lista.find((b) => b.uuid === semanal)).toMatchObject({
+        data_inicio: '2031-09-01',
+        data_fim: '9999-12-31',
+        recorrente_anual: false,
+        dias_semana: [1, 3, 5],
+        hora_inicio: '18:00',
+        hora_fim: '19:30',
+      });
+      expect(lista.find((b) => b.uuid === antigo)).toMatchObject({
+        data_inicio: '2031-09-07',
+        data_fim: '2031-09-07',
+        dias_semana: null,
+        hora_inicio: null,
+        hora_fim: null,
+      });
+    });
+
+    it('Remover um semanal com faixa: 204, e a auditoria descreve os dias, a faixa e a vigência', async () => {
+      const uuid = await inserirBloqueioE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        uuidEspaco: quadraAulas,
+        dataInicio: '2031-09-02',
+        dataFim: '9999-12-31',
+        diasSemana: [2, 4],
+        horaInicio: '18:00',
+        horaFim: '19:00',
+        motivo: 'Treino a remover',
+      });
+
+      await remover(fx.tokens.adminB, uuid).expect(204);
+
+      expect(
+        await knex('espaco_bloqueios').where({ uuid }).first(),
+      ).toBeUndefined();
+      expect(await auditoriaDo(uuid)).toEqual([
+        `Bloqueio removido: toda terça e quinta, 18:00–19:00, a partir de 2031-09-02, motivo "Treino a remover". (uuid: ${uuid})`,
+      ]);
+    });
+
+    describe('dois condomínios', () => {
+      it('Semanal geral do B: os conflitos são só as reservas do B nos dias marcados, nenhuma do A', async () => {
+        const unidadeA = (
+          await knex('usuarios')
+            .where({ uuid: fx.a.morador.uuid })
+            .first('uuid_unidade')
+        ).uuid_unidade as string;
+        const segundaNoB = await reservaB(quadraAulas, '2031-08-04', {
+          horaInicio: '08:00:00',
+          horaFim: '09:00:00',
+        });
+        // Não são conflitos: a terça do B e a segunda do A.
+        await reservaB(quadraAulas, '2031-08-05', {
+          horaInicio: '08:00:00',
+          horaFim: '09:00:00',
+        });
+        await inserirReservaE2E(knex, registro, {
+          uuidCondominio: fx.condominioA.uuid,
+          uuidEspaco: quadraA,
+          uuidUnidade: unidadeA,
+          uuidUsuario: fx.a.morador.uuid,
+          data: '2031-08-04',
+          horaInicio: '08:00:00',
+          horaFim: '09:00:00',
+        });
+
+        const res = registrar(
+          await criar(fx.tokens.adminB, {
+            data_inicio: '2031-08-04',
+            data_fim: '2031-08-10',
+            motivo: 'Semana de manutenção geral',
+            dias_semana: [1],
+          }).expect(201),
+        );
+
+        expect(res.body).toMatchObject({
+          uuid_condominio: fx.condominioB.uuid,
+          uuid_espaco: null,
+          dias_semana: [1],
+        });
+        expect(uuidsDos(res.body.conflitos as Conflito[])).toEqual([
+          segundaNoB,
+        ]);
+      });
+
+      it('o admin do A não vê o semanal do B e recebe 403 ao removê-lo', async () => {
+        const uuid = await inserirBloqueioE2E(knex, registro, {
+          uuidCondominio: fx.condominioB.uuid,
+          uuidEspaco: quadraAulas,
+          dataInicio: '2031-09-03',
+          dataFim: '9999-12-31',
+          diasSemana: [3],
+          horaInicio: '08:00',
+          horaFim: '09:00',
+          motivo: 'Semanal do B',
+        });
+
+        const res = await listar(fx.tokens.adminA).expect(200);
+        expect(
+          (res.body as Array<{ uuid: string }>).map((b) => b.uuid),
+        ).not.toContain(uuid);
+
+        const recusa = await remover(fx.tokens.adminA, uuid).expect(403);
+        expect(recusa.body.message).toBe(MENSAGEM_403_OUTRO);
+        expect(
+          await knex('espaco_bloqueios').where({ uuid }).first(),
+        ).toBeDefined();
+      });
+
+      it('Faixa com espaço de outro condomínio: 403 sem gravar (o espaço é conferido antes da faixa)', async () => {
+        const motivo = 'Faixa em espaço de outro condomínio';
+
+        const res = await criar(fx.tokens.adminB, {
+          data_inicio: '2031-06-04',
+          motivo,
+          uuid_espaco: quadraA,
+          dias_semana: [1],
+          hora_inicio: '08:00',
+          hora_fim: '10:00',
+        }).expect(403);
+
+        expect(res.body.message).toBe(MENSAGEM_403_ESPACO_OUTRO);
+        expect(
+          await knex('espaco_bloqueios').where({ motivo }).first(),
+        ).toBeUndefined();
+      });
     });
   });
 

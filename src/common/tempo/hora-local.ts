@@ -89,6 +89,14 @@ export function diasEntre(de: string, ate: string): number {
   return Math.round((diaUtc(ate) - diaUtc(de)) / MILISSEGUNDOS_POR_DIA);
 }
 
+/**
+ * Dia da semana da data (AAAA-MM-DD), de 0 (domingo) a 6 (sábado), sobre a
+ * data pura: o resultado não depende do fuso do processo.
+ */
+export function diaDaSemana(data: string): number {
+  return new Date(diaUtc(data)).getUTCDay();
+}
+
 /** A data `dias` depois (ou antes, se negativo) de `data`. */
 export function somarDias(data: string, dias: number): string {
   return new Date(diaUtc(data) + dias * MILISSEGUNDOS_POR_DIA)

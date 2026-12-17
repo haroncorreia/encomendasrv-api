@@ -9,7 +9,8 @@ import { LimiteTipo } from '../enums/limite-tipo.enum';
 import { ModoEspaco } from '../enums/modo-espaco.enum';
 import { QuemPodeReservar } from '../enums/quem-pode-reservar.enum';
 import { CodigoRecusaReserva } from '../reservas.constants';
-import { BloqueioRegra, bloqueioDaData } from './bloqueio';
+import { BloqueioRegra, bloqueioDoDia, bloqueioDoPeriodo } from './bloqueio';
+import { horaCurta } from './configuracao-espaco';
 
 /**
  * Regras de reserva, puras e sem banco (change `reservas-de-espacos`, design
@@ -295,13 +296,27 @@ export function recusaDeAntecedencia(
   return null;
 }
 
-/** Data coberta por bloqueio do espaço ou geral: 400 com o motivo. */
-export function recusaDeBloqueio(
+/**
+ * Data fechada por bloqueio de dia inteiro do espaço ou geral, semanal ou não:
+ * 400 `DATA_BLOQUEADA` com o motivo. É a recusa da data na disponibilidade:
+ * no modo `horario`, a faixa de horário fecha só os blocos que ela sobrepõe.
+ * Fora dele (o espaço mudou de modo depois do bloqueio), a faixa fecha o dia
+ * inteiro (change `bloqueios-recorrentes-por-horario`, design D3).
+ */
+export function recusaDeBloqueioDoDia(
   espaco: EspacoRegra,
   data: string,
   bloqueios: readonly BloqueioRegra[],
 ): Recusa | null {
-  const bloqueio = bloqueioDaData(bloqueios, espaco.uuid, data);
+  const bloqueio =
+    bloqueioDoDia(bloqueios, espaco.uuid, data) ??
+    (espaco.modo === ModoEspaco.HORARIO
+      ? undefined
+      : bloqueioDoPeriodo(bloqueios, espaco.uuid, {
+          data,
+          hora_inicio: null,
+          hora_fim: null,
+        }));
 
   if (!bloqueio) {
     return null;
@@ -310,6 +325,34 @@ export function recusaDeBloqueio(
   return recusa(
     400,
     `O espaço "${espaco.nome}" não aceita reservas em ${formatarData(data)}. Motivo: ${bloqueio.motivo}`,
+    CodigoRecusaReserva.DATA_BLOQUEADA,
+  );
+}
+
+/**
+ * Período coberto por bloqueio do espaço ou geral (design D4): primeiro o de
+ * dia inteiro (`recusaDeBloqueioDoDia`), depois a faixa de horário que o
+ * período sobrepõe. As duas recusas são 400 `DATA_BLOQUEADA` com o motivo; a
+ * da faixa diz o horário bloqueado.
+ */
+export function recusaDeBloqueio(
+  espaco: EspacoRegra,
+  periodo: PeriodoReserva,
+  bloqueios: readonly BloqueioRegra[],
+): Recusa | null {
+  const doDia = recusaDeBloqueioDoDia(espaco, periodo.data, bloqueios);
+  if (doDia) {
+    return doDia;
+  }
+
+  const daFaixa = bloqueioDoPeriodo(bloqueios, espaco.uuid, periodo);
+  if (!daFaixa) {
+    return null;
+  }
+
+  return recusa(
+    400,
+    `O espaço "${espaco.nome}" não aceita reservas das ${horaCurta(daFaixa.hora_inicio)} às ${horaCurta(daFaixa.hora_fim)} em ${formatarData(periodo.data)}. Motivo: ${daFaixa.motivo}`,
     CodigoRecusaReserva.DATA_BLOQUEADA,
   );
 }
@@ -405,7 +448,7 @@ export function avaliarPedido(contexto: ContextoPedido): ResultadoPedido {
   const { periodo } = resultado;
   const recusaDoPedido =
     recusaDeAntecedencia(espaco, periodo, agora) ??
-    recusaDeBloqueio(espaco, periodo.data, contexto.bloqueios) ??
+    recusaDeBloqueio(espaco, periodo, contexto.bloqueios) ??
     recusaDeSobreposicao(espaco, periodo, contexto.ocupadasNoDia) ??
     recusaDeLimite(espaco, periodo, contexto.daUnidade, agora);
 
