@@ -21,6 +21,7 @@ import { UpdateEspacoDto } from './dto/update-espaco.dto';
 import { Espaco, EspacoResposta } from './interfaces/espaco.interface';
 import {
   ConfiguracaoEspaco,
+  erroDaTaxaDoPrazo,
   errosDaConfiguracao,
   horaCurta,
   normalizarConfiguracao,
@@ -238,6 +239,23 @@ export class EspacosService {
     return normalizarConfiguracao(config);
   }
 
+  /**
+   * 400 se o estado final tiver prazo de cancelamento sem taxa maior que zero
+   * (card #306, spec `espacos-reservaveis`, "Taxa obrigatória com prazo de
+   * cancelamento"). Na alteração, só é chamada quando o corpo traz a taxa ou
+   * o prazo: o `PATCH { ativo }` de um espaço gravado antes da regra, com
+   * prazo e sem taxa, continua aceito (inclusive o do app 1.5.0).
+   */
+  private assertTaxaDoPrazo(
+    taxa: number | string | null,
+    prazo: number | null,
+  ): void {
+    const erro = erroDaTaxaDoPrazo(taxa, prazo);
+    if (erro) {
+      throw new BadRequestException([erro]);
+    }
+  }
+
   async listar(
     user: JwtPayload,
     uuidCondominioInformado?: string,
@@ -293,6 +311,10 @@ export class EspacosService {
       quem_pode_reservar: dto.quem_pode_reservar ?? null,
       requer_aprovacao: dto.requer_aprovacao ?? false,
     });
+    this.assertTaxaDoPrazo(
+      dto.taxa_valor ?? null,
+      dto.prazo_cancelamento_sem_taxa_dias ?? null,
+    );
 
     await this.assertNomeDisponivel(dto.nome, uuidCondominio, trx);
 
@@ -367,6 +389,18 @@ export class EspacosService {
         gravada.requer_aprovacao,
       ),
     });
+    if (
+      dto.taxa_valor !== undefined ||
+      dto.prazo_cancelamento_sem_taxa_dias !== undefined
+    ) {
+      this.assertTaxaDoPrazo(
+        novoOuAtual(dto.taxa_valor, atual.taxa_valor),
+        novoOuAtual(
+          dto.prazo_cancelamento_sem_taxa_dias,
+          atual.prazo_cancelamento_sem_taxa_dias,
+        ),
+      );
+    }
 
     if (dto.nome !== undefined) {
       await this.assertNomeDisponivel(

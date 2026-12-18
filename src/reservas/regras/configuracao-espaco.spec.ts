@@ -3,6 +3,7 @@ import { ModoEspaco } from '../enums/modo-espaco.enum';
 import { QuemPodeReservar } from '../enums/quem-pode-reservar.enum';
 import {
   ConfiguracaoEspaco,
+  erroDaTaxaDoPrazo,
   errosDaConfiguracao,
   MENSAGENS_CONFIGURACAO as M,
   normalizarConfiguracao,
@@ -215,5 +216,38 @@ describe('Configuração de espaço por modo', () => {
         }),
       ).toEqual(semNada);
     });
+  });
+});
+
+/**
+ * Taxa obrigatória com prazo de cancelamento (card #306, change
+ * `exigir-taxa-com-prazo-de-cancelamento`): o prazo exige taxa maior que
+ * zero; a taxa sem prazo continua válida. O MariaDB devolve o DECIMAL como
+ * texto ("273.00"), por isso o valor gravado também é aceito como texto.
+ */
+describe('Taxa obrigatória com prazo de cancelamento', () => {
+  it.each<[string, number | string | null, number | null]>([
+    ['prazo sem taxa', null, 21],
+    ['prazo com taxa 0', 0, 21],
+    ['prazo com taxa gravada "0.00"', '0.00', 21],
+    ['prazo 0 sem taxa', null, 0],
+  ])('%s: erro', (_rotulo, taxa, prazo) => {
+    expect(erroDaTaxaDoPrazo(taxa, prazo)).toBe(M.taxaComPrazo);
+  });
+
+  it.each<[string, number | string | null, number | null]>([
+    ['prazo com taxa', 273, 21],
+    ['prazo com taxa gravada "273.00"', '273.00', 21],
+    ['taxa sem prazo', 150, null],
+    ['taxa 0 sem prazo', 0, null],
+    ['sem taxa e sem prazo', null, null],
+  ])('%s: válido', (_rotulo, taxa, prazo) => {
+    expect(erroDaTaxaDoPrazo(taxa, prazo)).toBeNull();
+  });
+
+  it('a mensagem diz o que preencher', () => {
+    expect(M.taxaComPrazo).toBe(
+      'Informe uma taxa de uso maior que zero para definir o prazo de cancelamento sem taxa.',
+    );
   });
 });

@@ -158,6 +158,8 @@ describe('Reservas: espaços iniciais do Recanto Verde (integração)', () => {
         limite_valor: 1,
         quem_pode_reservar: 'proprietario_e_locatario',
         capacidade_pessoas: 80,
+        // Taxa do regimento (card #306): o prazo exige taxa maior que zero.
+        taxa_valor: '273.00',
         prazo_cancelamento_sem_taxa_dias: 21,
       },
     ]);

@@ -53,6 +53,9 @@ const ESPACOS_INICIAIS = [
     limite_valor: 1,
     quem_pode_reservar: QuemPodeReservar.PROPRIETARIO_E_LOCATARIO,
     capacidade_pessoas: 80,
+    // Taxa do regimento, informada pela administração em 2026-12-18: o prazo
+    // de cancelamento sem taxa exige taxa maior que zero (card #306).
+    taxa_valor: 273,
     prazo_cancelamento_sem_taxa_dias: 21,
   },
   { nome: 'Quadra de tênis', ...QUADRA },

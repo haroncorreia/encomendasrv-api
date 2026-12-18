@@ -49,9 +49,29 @@ export const MENSAGENS_CONFIGURACAO = {
     'Informe quem pode reservar (proprietario ou proprietario_e_locatario).',
   diaInteiroSoComReservasAtivas:
     'No modo dia inteiro, o limite deve ser de reservas ativas.',
+  taxaComPrazo:
+    'Informe uma taxa de uso maior que zero para definir o prazo de cancelamento sem taxa.',
 } as const;
 
 const M = MENSAGENS_CONFIGURACAO;
+
+/**
+ * Taxa obrigatória com prazo de cancelamento (card #306, change
+ * `exigir-taxa-com-prazo-de-cancelamento`, spec `espacos-reservaveis`): o
+ * prazo de cancelamento sem taxa só faz sentido com uma taxa maior que zero
+ * (0 é "Sem taxa de uso"); a taxa sem prazo continua válida. Aplicada ao
+ * estado final do espaço. A taxa gravada chega do MariaDB como texto
+ * ("273.00"), por isso o texto também é aceito.
+ */
+export function erroDaTaxaDoPrazo(
+  taxa: number | string | null,
+  prazo: number | null,
+): string | null {
+  if (prazo === null) {
+    return null;
+  }
+  return taxa !== null && Number(taxa) > 0 ? null : M.taxaComPrazo;
+}
 
 /** Modos que aceitam reserva e, por isso, têm regras. */
 export function modoReservavel(modo: ModoEspaco): boolean {

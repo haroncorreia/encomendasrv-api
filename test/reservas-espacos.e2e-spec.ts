@@ -300,6 +300,8 @@ describe('Reservas: espaços (e2e)', () => {
           limite_valor: 1,
           quem_pode_reservar: 'proprietario_e_locatario',
           capacidade_pessoas: 80,
+          // O prazo exige taxa maior que zero (card #306).
+          taxa_valor: 273,
           prazo_cancelamento_sem_taxa_dias: 21,
         }).expect(201),
       );
@@ -635,6 +637,173 @@ describe('Reservas: espaços (e2e)', () => {
       ['portaria', () => fx.tokens.portariaB],
     ])('%s: 403', async (_rotulo, token) => {
       await alterar(token(), espacoB, { ativo: false }).expect(403);
+    });
+  });
+
+  /**
+   * Taxa obrigatória com prazo de cancelamento (card #306, change
+   * `exigir-taxa-com-prazo-de-cancelamento`, spec `espacos-reservaveis`): o
+   * prazo exige taxa maior que zero, no estado final; a alteração que não traz
+   * taxa nem prazo (como a de `ativo`) não é recusada por essa regra.
+   */
+  describe('Taxa obrigatória com prazo de cancelamento', () => {
+    const MENSAGEM_400_TAXA_COM_PRAZO = [
+      'Informe uma taxa de uso maior que zero para definir o prazo de cancelamento sem taxa.',
+    ];
+
+    it.each<[string, object]>([
+      ['taxa nula', { taxa_valor: null }],
+      ['sem a taxa no corpo', {}],
+      ['taxa 0', { taxa_valor: 0 }],
+    ])('POST com prazo e %s: 400 sem gravar', async (_rotulo, taxa) => {
+      const corpo = quadra('Prazo sem taxa', {
+        prazo_cancelamento_sem_taxa_dias: 21,
+        ...taxa,
+      });
+
+      const res = await criar(fx.tokens.adminB, corpo).expect(400);
+
+      expect(res.body.message).toEqual(MENSAGEM_400_TAXA_COM_PRAZO);
+      expect(
+        await knex('espacos').where({ nome: corpo.nome }).first(),
+      ).toBeUndefined();
+    });
+
+    it('POST com taxa sem prazo: 201', async () => {
+      const res = registrar(
+        await criar(
+          fx.tokens.adminB,
+          quadra('Taxa sem prazo', { taxa_valor: 150 }),
+        ).expect(201),
+      );
+
+      expect(res.body).toMatchObject({
+        taxa_valor: 150,
+        prazo_cancelamento_sem_taxa_dias: null,
+      });
+    });
+
+    it('POST com taxa e prazo: 201', async () => {
+      const res = registrar(
+        await criar(
+          fx.tokens.adminB,
+          quadra('Taxa e prazo', {
+            taxa_valor: 273,
+            prazo_cancelamento_sem_taxa_dias: 21,
+          }),
+        ).expect(201),
+      );
+
+      expect(res.body).toMatchObject({
+        taxa_valor: 273,
+        prazo_cancelamento_sem_taxa_dias: 21,
+      });
+    });
+
+    it('PATCH só do prazo em espaço sem taxa: 400 e nada muda', async () => {
+      const espaco = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: nomeNovo('Sem taxa'),
+      });
+
+      const res = await alterar(fx.tokens.adminB, espaco, {
+        prazo_cancelamento_sem_taxa_dias: 21,
+      }).expect(400);
+
+      expect(res.body.message).toEqual(MENSAGEM_400_TAXA_COM_PRAZO);
+      expect(await espacoNoBanco(espaco)).toMatchObject({
+        taxa_valor: null,
+        prazo_cancelamento_sem_taxa_dias: null,
+      });
+    });
+
+    it.each<[string, object]>([
+      ['apaga a taxa', { taxa_valor: null }],
+      ['zera a taxa', { taxa_valor: 0 }],
+    ])(
+      'PATCH que %s de um espaço com prazo: 400 e nada muda',
+      async (_rotulo, corpo) => {
+        const espaco = await inserirEspacoE2E(knex, registro, {
+          uuidCondominio: fx.condominioB.uuid,
+          nome: nomeNovo('Com taxa e prazo'),
+          taxa_valor: 273,
+          prazo_cancelamento_sem_taxa_dias: 21,
+        });
+
+        const res = await alterar(fx.tokens.adminB, espaco, corpo).expect(400);
+
+        expect(res.body.message).toEqual(MENSAGEM_400_TAXA_COM_PRAZO);
+        expect(await espacoNoBanco(espaco)).toMatchObject({
+          taxa_valor: '273.00',
+          prazo_cancelamento_sem_taxa_dias: 21,
+        });
+      },
+    );
+
+    it('PATCH com a taxa num espaço que já tem prazo sem taxa: 200 (o admin corrige o espaço)', async () => {
+      const espaco = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: nomeNovo('Corrigir taxa'),
+        prazo_cancelamento_sem_taxa_dias: 21,
+      });
+
+      const res = await alterar(fx.tokens.adminB, espaco, {
+        taxa_valor: 273,
+      }).expect(200);
+
+      expect(res.body).toMatchObject({
+        taxa_valor: 273,
+        prazo_cancelamento_sem_taxa_dias: 21,
+      });
+    });
+
+    it('PATCH { ativo: false } em espaço gravado com prazo e sem taxa: 200', async () => {
+      const espaco = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: nomeNovo('Antigo prazo sem taxa'),
+        prazo_cancelamento_sem_taxa_dias: 21,
+      });
+
+      await alterar(fx.tokens.adminB, espaco, { ativo: false }).expect(200);
+
+      expect(await espacoNoBanco(espaco)).toMatchObject({
+        ativo: 0,
+        taxa_valor: null,
+        prazo_cancelamento_sem_taxa_dias: 21,
+      });
+    });
+
+    it('PATCH que apaga a taxa e o prazo juntos: 200', async () => {
+      const espaco = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: nomeNovo('Apagar taxa e prazo'),
+        taxa_valor: 273,
+        prazo_cancelamento_sem_taxa_dias: 21,
+      });
+
+      const res = await alterar(fx.tokens.adminB, espaco, {
+        taxa_valor: null,
+        prazo_cancelamento_sem_taxa_dias: null,
+      }).expect(200);
+
+      expect(res.body).toMatchObject({
+        taxa_valor: null,
+        prazo_cancelamento_sem_taxa_dias: null,
+      });
+    });
+
+    it('o formulário inteiro do web 1.5.0 com prazo e sem taxa: 400 com a mensagem', async () => {
+      const espaco = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: nomeNovo('Web 1.5.0'),
+      });
+
+      const res = await alterar(fx.tokens.adminB, espaco, {
+        ...corpoDoWeb150('Web 1.5.0 renomeado'),
+        prazo_cancelamento_sem_taxa_dias: 21,
+      }).expect(400);
+
+      expect(res.body.message).toEqual(MENSAGEM_400_TAXA_COM_PRAZO);
     });
   });
 
