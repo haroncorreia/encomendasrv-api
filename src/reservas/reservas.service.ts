@@ -39,6 +39,7 @@ import { ModoEspaco } from './enums/modo-espaco.enum';
 import { StatusReserva, STATUS_ATIVOS } from './enums/status-reserva.enum';
 import { normalizarEspaco, EspacosService } from './espacos.service';
 import { excecaoDaRecusa } from './excecao-recusa';
+import { registroVigente } from './historico-espaco';
 import { Bloqueio } from './interfaces/bloqueio.interface';
 import { Espaco, EspacoResposta } from './interfaces/espaco.interface';
 import {
@@ -55,6 +56,7 @@ import {
   bloqueioDoPeriodo,
   mascaraParaDias,
 } from './regras/bloqueio';
+import { exigeCiencia } from './regras/ciencia-taxa';
 import { horaCurta } from './regras/configuracao-espaco';
 import {
   avaliarPedido,
@@ -126,6 +128,13 @@ const MENSAGEM_400_SEM_UNIDADE =
   'Seu cadastro não tem unidade vinculada. Procure a administração do condomínio.';
 
 /**
+ * 400 do morador que envia `ciente_taxa: false` num espaço com taxa maior
+ * que zero (card #308, change `ciencia-da-taxa-na-reserva`, design D5).
+ */
+const MENSAGEM_400_CIENCIA_TAXA =
+  'Para reservar este espaço, é preciso declarar ciência da taxa de uso.';
+
+/**
  * Respostas sobre o morador escolhido na reserva pela administração (change
  * `reserva-pela-administracao`, design D4).
  */
@@ -167,10 +176,17 @@ interface UsuarioEscolhido {
  * `registradaPor`, o uuid de quem registra a reserva pela administração
  * (design D2 e D5): com ele, a reserva nasce `confirmada`, decidida por quem
  * a registrou, agora, mesmo no espaço com aprovação.
+ *
+ * `ciencia` é a ciência da taxa declarada pelo morador, já pronta (card
+ * #308, change `ciencia-da-taxa-na-reserva`, design D5 e D6): o registro do
+ * histórico do espaço vigente. A reserva grava a referência e o instante da
+ * ciência, o do banco no mesmo INSERT (igual ao `created_at`). Sem ela, os
+ * dois ficam nulos, como na reserva pela administração.
  */
 interface GravacaoReserva {
   autor: string;
   registradaPor?: string;
+  ciencia?: { uuid_historico_espaco: string };
 }
 
 /**
@@ -791,6 +807,10 @@ export class ReservasService {
               ? StatusReserva.PENDENTE
               : StatusReserva.CONFIRMADA,
           }),
+      ...(gravacao.ciencia && {
+        ciencia_em: this.knex.fn.now(),
+        uuid_historico_espaco: gravacao.ciencia.uuid_historico_espaco,
+      }),
       created_by: gravacao.autor,
       updated_by: gravacao.autor,
     });
@@ -899,8 +919,15 @@ export class ReservasService {
    * 1. trava a linha do espaço, como primeira leitura da transação: as
    *    reservas do mesmo espaço ficam em fila, e cada uma lê as anteriores
    *    já gravadas;
-   * 2. lê o morador, sem trava;
-   * 3. o núcleo (`gravarNoEspacoTravado`) aplica as regras e grava.
+   * 2. no espaço com taxa maior que zero (card #308, design D5),
+   *    `ciente_taxa: false` dá 400; nos demais espaços o campo é ignorado;
+   * 3. lê o morador, sem trava;
+   * 4. com `ciente_taxa: true` no espaço com taxa, confere o registro
+   *    vigente do histórico do espaço, gravando o que faltar (design D6);
+   *    sem o campo, como no app 1.5.0, a ciência fica nula;
+   * 5. o núcleo (`gravarNoEspacoTravado`) aplica as regras e grava. Uma
+   *    recusa desfaz a transação inteira, inclusive o registro do passo 4.
+   * A resposta não muda: a ciência não vai para o morador.
    */
   async criar(
     dto: CreateReservaDto,
@@ -912,11 +939,21 @@ export class ReservasService {
       mensagem403: MENSAGEM_403_USAR_ESPACO,
     });
 
+    const exige = exigeCiencia(espaco);
+    if (exige && dto.ciente_taxa === false) {
+      throw new BadRequestException(MENSAGEM_400_CIENCIA_TAXA);
+    }
+
     const morador = await this.moradorDe(user, trx);
 
     if (!morador.uuid_unidade) {
       throw new BadRequestException(MENSAGEM_400_SEM_UNIDADE);
     }
+
+    const ciencia =
+      exige && dto.ciente_taxa === true
+        ? { uuid_historico_espaco: await registroVigente(trx, espaco) }
+        : undefined;
 
     const { uuid, agora } = await this.gravarNoEspacoTravado(
       espaco,
@@ -926,7 +963,7 @@ export class ReservasService {
         vinculo: morador.vinculo,
       },
       dto,
-      { autor: user.email },
+      { autor: user.email, ciencia },
       trx,
     );
 

@@ -18,6 +18,7 @@ import { KNEX_CONNECTION } from '../database/database.constants';
 import { Perfil } from '../usuarios/enums/perfil.enum';
 import { CreateEspacoDto } from './dto/create-espaco.dto';
 import { UpdateEspacoDto } from './dto/update-espaco.dto';
+import { mudouInformacoes, registrarHistorico } from './historico-espaco';
 import { Espaco, EspacoResposta } from './interfaces/espaco.interface';
 import {
   ConfiguracaoEspaco,
@@ -124,6 +125,9 @@ function novoOuAtual<T>(enviado: T | undefined, atual: T): T {
  *   gravados limpos (`limparTermosDeUso`): só a formatação simples, sem
  *   atributos, e nulo quando não sobra texto. Vão em todas as respostas de
  *   espaço, a todos os perfis, e o PATCH sem eles mantém os gravados;
+ * - a taxa, o prazo e os termos têm histórico próprio (card #308, change
+ *   `ciencia-da-taxa-na-reserva`, design D2): a criação grava um registro, e
+ *   a alteração, só quando um dos três muda, na mesma transação;
  * - não há exclusão: o admin desativa.
  *
  * O escopo vem do `EscopoCondominioService`, aplicado aqui, e não no
@@ -344,18 +348,21 @@ export class EspacosService {
       }),
     );
 
-    return this.umParaResposta(
-      (await trx<Espaco>(TABELA).where({ uuid }).first())!,
-      user,
-      trx,
-    );
+    const criado = (await trx<Espaco>(TABELA).where({ uuid }).first())!;
+    // Card #308: o histórico nasce com os valores gravados no espaço.
+    await registrarHistorico(trx, criado, user.email);
+
+    return this.umParaResposta(criado, user, trx);
   }
 
   /**
    * Altera o espaço: 404 → 403 de condomínio → 400 da configuração final →
    * 409 de nome. A linha fica travada durante a alteração, para duas
    * alterações simultâneas não gravarem juntas uma configuração que nenhuma
-   * das duas validou. As reservas existentes não mudam.
+   * das duas validou. As reservas existentes não mudam. O histórico (card
+   * #308) ganha um registro só quando a taxa, o prazo ou os termos gravados
+   * mudam: o PATCH que reenvia os mesmos valores, como o do app 1.5.0, não
+   * grava.
    */
   async alterar(
     uuid: string,
@@ -452,10 +459,11 @@ export class EspacosService {
         }),
     );
 
-    return this.umParaResposta(
-      (await trx<Espaco>(TABELA).where({ uuid }).first())!,
-      user,
-      trx,
-    );
+    const gravado = (await trx<Espaco>(TABELA).where({ uuid }).first())!;
+    if (mudouInformacoes(atual, gravado)) {
+      await registrarHistorico(trx, gravado, user.email);
+    }
+
+    return this.umParaResposta(gravado, user, trx);
   }
 }

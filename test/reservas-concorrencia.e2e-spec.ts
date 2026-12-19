@@ -250,6 +250,43 @@ describe('Reservas: concorrência (e2e)', () => {
     ).toHaveLength(1);
   });
 
+  /**
+   * Ciência da taxa (card #308, change `ciencia-da-taxa-na-reserva`, design
+   * D6): os pedidos com ciência passam pela mesma trava do espaço. Num espaço
+   * sem registro no histórico, o primeiro grava o registro de conferência, e
+   * os seguintes, que só leem o histórico depois de ganhar a trava, o
+   * reutilizam, sem duplicar.
+   */
+  it('Pedidos simultâneos com ciência num espaço com taxa e sem histórico: 5 POST de unidades diferentes, em blocos diferentes, todos aceitos, com um único registro de conferência, referenciado pelas 5 reservas', async () => {
+    const espaco = await inserirEspacoE2E(knex, registro, {
+      uuidCondominio: fx.condominioB.uuid,
+      nome: 'Concorrência ciência da taxa',
+      taxa_valor: 273,
+    });
+    const data = '2031-03-20';
+
+    const respostas = await Promise.all(
+      tokens.slice(0, 5).map((token, i) =>
+        reservar(token, {
+          uuid_espaco: espaco,
+          data,
+          hora_inicio: `${String(8 + i).padStart(2, '0')}:00`,
+          ciente_taxa: true,
+        }),
+      ),
+    );
+
+    expect(respostas.map((r) => r.status)).toEqual(Array<number>(5).fill(201));
+    const registros: string[] = await knex('espaco_historico_informacoes')
+      .where({ uuid_espaco: espaco })
+      .pluck('uuid');
+    expect(registros).toHaveLength(1);
+    const referencias: string[] = await knex('reservas')
+      .where({ uuid_espaco: espaco, data })
+      .pluck('uuid_historico_espaco');
+    expect(referencias).toEqual(Array<string>(5).fill(registros[0]));
+  });
+
   it('2 POST simultâneos da mesma unidade em quadras diferentes: os dois aceitos', async () => {
     const data = '2031-03-15';
 
@@ -322,9 +359,16 @@ describe('Reservas: concorrência (e2e)', () => {
     soltar();
     await emAndamento;
     const statusFinal = await cadastro;
-    await knex('espacos')
-      .where({ uuid_condominio: fx.condominioB.uuid, nome })
+    // O cadastro grava o histórico das informações do espaço (change
+    // `ciencia-da-taxa-na-reserva`), com FK RESTRICT: ele sai antes.
+    const criado = knex('espacos').where({
+      uuid_condominio: fx.condominioB.uuid,
+      nome,
+    });
+    await knex('espaco_historico_informacoes')
+      .whereIn('uuid_espaco', criado.clone().select('uuid'))
       .del();
+    await criado.del();
 
     expect(resultado).toBe('respondeu 201');
     expect(statusFinal).toBe(201);

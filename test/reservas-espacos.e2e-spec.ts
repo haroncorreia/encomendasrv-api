@@ -23,6 +23,7 @@ import {
   removerReservasE2E,
   restaurarModuloReservas,
 } from './utils/e2e-reservas';
+import { garantirSuperE2E } from './utils/e2e-usuarios';
 
 const BASE_URL = '/reservas/espacos';
 
@@ -1048,6 +1049,244 @@ describe('Reservas: espaços (e2e)', () => {
 
       expect(res.body.message).toBe(MENSAGEM_403_OUTRO);
       expect(await espacoNoBanco(espaco)).toEqual(antes);
+    });
+  });
+
+  /**
+   * Histórico das informações do espaço (card #308, change
+   * `ciencia-da-taxa-na-reserva`, tarefa 1.4, design D1 e D2, spec
+   * `espacos-reservaveis`, "Histórico das informações do espaço" e "Quando o
+   * histórico do espaço é gravado"): a criação grava um registro; a
+   * alteração, só quando muda a taxa, o prazo ou os termos, com os termos
+   * completos e limpos, iguais aos do espaço. Não há rota de leitura do
+   * histórico: os testes leem o banco.
+   */
+  describe('Histórico das informações do espaço', () => {
+    const TABELA_HISTORICO = 'espaco_historico_informacoes';
+
+    /** Salão com taxa, prazo e termos. */
+    const SALAO = {
+      taxa_valor: 273,
+      prazo_cancelamento_sem_taxa_dias: 21,
+      termos_uso: '<p>Termos do <b>salão</b></p>',
+    };
+
+    const historicoDe = (uuidEspaco: string) =>
+      knex(TABELA_HISTORICO)
+        .where({ uuid_espaco: uuidEspaco })
+        .orderBy('id', 'asc')
+        .select<
+          Array<{
+            uuid: string;
+            uuid_condominio: string;
+            uuid_espaco: string;
+            taxa_valor: string | null;
+            prazo_cancelamento_sem_taxa_dias: number | null;
+            termos_uso: string | null;
+            created_by: string;
+            created_at: Date;
+          }>
+        >('uuid', 'uuid_condominio', 'uuid_espaco', 'taxa_valor', 'prazo_cancelamento_sem_taxa_dias', 'termos_uso', 'created_by', 'created_at');
+
+    /** Os três valores do espaço gravado, como o registro deve repeti-los. */
+    const valoresDoEspaco = async (uuid: string) => {
+      const espaco = await espacoNoBanco(uuid);
+      return {
+        taxa_valor: espaco.taxa_valor as string | null,
+        prazo_cancelamento_sem_taxa_dias:
+          espaco.prazo_cancelamento_sem_taxa_dias as number | null,
+        termos_uso: espaco.termos_uso as string | null,
+      };
+    };
+
+    const criarSalao = async (rotulo: string) =>
+      (
+        registrar(
+          await criar(fx.tokens.adminB, quadra(rotulo, SALAO)).expect(201),
+        ).body as EspacoResposta
+      ).uuid;
+
+    it('Espaço criado: o POST grava um registro com os valores com que o espaço nasceu, o condomínio dele, quem criou e o instante', async () => {
+      const uuid = await criarSalao('Histórico criado');
+
+      expect(await historicoDe(uuid)).toEqual([
+        {
+          uuid: expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown,
+          uuid_condominio: fx.condominioB.uuid,
+          uuid_espaco: uuid,
+          taxa_valor: '273.00',
+          prazo_cancelamento_sem_taxa_dias: 21,
+          termos_uso: '<p>Termos do <b>salão</b></p>',
+          created_by: fx.b.admin.email,
+          created_at: expect.any(Date) as unknown,
+        },
+      ]);
+    });
+
+    it('o espaço criado pelo corpo do web 1.5.0, sem taxa, prazo nem termos, também ganha o registro, com os três nulos', async () => {
+      const res = registrar(
+        await criar(
+          fx.tokens.adminB,
+          corpoDoWeb150('Histórico web 1.5.0'),
+        ).expect(201),
+      );
+
+      expect(await historicoDe(res.body.uuid as string)).toMatchObject([
+        {
+          taxa_valor: null,
+          prazo_cancelamento_sem_taxa_dias: null,
+          termos_uso: null,
+          created_by: fx.b.admin.email,
+        },
+      ]);
+    });
+
+    it('Alteração da taxa: o PATCH de R$ 273,00 para R$ 300,00 grava um registro com a taxa nova, o prazo e os termos vigentes, quem alterou e o instante', async () => {
+      const uuid = await criarSalao('Histórico taxa');
+      const superE2E = await garantirSuperE2E(knex);
+
+      await alterar(fx.tokens.super, uuid, { taxa_valor: 300 }).expect(200);
+
+      const registros = await historicoDe(uuid);
+      expect(registros).toHaveLength(2);
+      expect(registros[1]).toEqual({
+        uuid: expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown,
+        uuid_condominio: fx.condominioB.uuid,
+        uuid_espaco: uuid,
+        taxa_valor: '300.00',
+        prazo_cancelamento_sem_taxa_dias: 21,
+        termos_uso: '<p>Termos do <b>salão</b></p>',
+        created_by: superE2E.email,
+        created_at: expect.any(Date) as unknown,
+      });
+      expect(registros[1].uuid).not.toBe(registros[0].uuid);
+      expect(registros[0]).toMatchObject({ taxa_valor: '273.00' });
+      expect(await valoresDoEspaco(uuid)).toEqual({
+        taxa_valor: registros[1].taxa_valor,
+        prazo_cancelamento_sem_taxa_dias:
+          registros[1].prazo_cancelamento_sem_taxa_dias,
+        termos_uso: registros[1].termos_uso,
+      });
+    });
+
+    it.each<[string, object]>([
+      ['do prazo', { prazo_cancelamento_sem_taxa_dias: 30 }],
+      ['dos termos', { termos_uso: '<p>Termos <u>novos</u></p>' }],
+      ['que apaga os termos', { termos_uso: null }],
+    ])(
+      'o PATCH %s grava um registro igual ao espaço gravado',
+      async (_rotulo, corpo) => {
+        const uuid = await criarSalao('Histórico outro valor');
+
+        await alterar(fx.tokens.adminB, uuid, corpo).expect(200);
+
+        const registros = await historicoDe(uuid);
+        expect(registros).toHaveLength(2);
+        expect(registros[1]).toMatchObject({
+          ...(await valoresDoEspaco(uuid)),
+          created_by: fx.b.admin.email,
+        });
+      },
+    );
+
+    it('Termos longos: o PATCH com termos de mais de 2.048 caracteres grava no registro os termos completos e limpos, idênticos a espacos.termos_uso', async () => {
+      const uuid = await criarSalao('Histórico termos longos');
+      // 20.000 caracteres recebidos (o limite do DTO); cada "&" vira "&amp;"
+      // na limpeza, e o script sai.
+      const recebidos = `<p>${'&'.repeat(19968)}</p><script>alert(1)</script>`;
+      expect(recebidos).toHaveLength(20000);
+
+      await alterar(fx.tokens.adminB, uuid, { termos_uso: recebidos }).expect(
+        200,
+      );
+
+      const { termos_uso: gravados } = await valoresDoEspaco(uuid);
+      expect(gravados).toBe(`<p>${'&amp;'.repeat(19968)}</p>`);
+      expect(gravados!.length).toBeGreaterThan(2048);
+      const registros = await historicoDe(uuid);
+      expect(registros).toHaveLength(2);
+      expect(registros[1].termos_uso).toBe(gravados);
+    });
+
+    it.each<[string, () => object]>([
+      ['só o nome', () => ({ nome: nomeNovo('Histórico renomeado') })],
+      ['só ativo (o PATCH do app 1.5.0)', () => ({ ativo: false })],
+      ['só a capacidade', () => ({ capacidade_pessoas: 90 })],
+      [
+        'a taxa e o prazo reenviados iguais',
+        () => ({ taxa_valor: 273, prazo_cancelamento_sem_taxa_dias: 21 }),
+      ],
+      [
+        'o formulário completo do web/app 1.5.0, com a taxa e o prazo iguais',
+        () => ({
+          ...corpoDoWeb150('Histórico formulário 1.5.0'),
+          taxa_valor: 273,
+          prazo_cancelamento_sem_taxa_dias: 21,
+          observacoes: 'Sem mexer na taxa.',
+        }),
+      ],
+      ['os termos reenviados iguais', () => ({ termos_uso: SALAO.termos_uso })],
+    ])(
+      'Alteração de outro campo: o PATCH com %s não grava registro',
+      async (_rotulo, corpo) => {
+        const uuid = await criarSalao('Histórico sem mudança');
+
+        await alterar(fx.tokens.adminB, uuid, corpo()).expect(200);
+
+        expect(await historicoDe(uuid)).toHaveLength(1);
+      },
+    );
+
+    it('PATCH recusado (400 de prazo sem taxa) não grava registro', async () => {
+      const uuid = await criarSalao('Histórico recusado');
+
+      await alterar(fx.tokens.adminB, uuid, { taxa_valor: null }).expect(400);
+
+      expect(await historicoDe(uuid)).toHaveLength(1);
+    });
+
+    it('Registro no condomínio do espaço: o super cria e altera um espaço do A e outro do B, e cada registro leva o condomínio do próprio espaço; o admin do A não altera o do B (403, nada gravado)', async () => {
+      const doA = (
+        registrar(
+          await criar(
+            fx.tokens.super,
+            quadra('Histórico do A', {
+              ...SALAO,
+              uuid_condominio: fx.condominioA.uuid,
+            }),
+          ).expect(201),
+        ).body as EspacoResposta
+      ).uuid;
+      const doB = (
+        registrar(
+          await criar(
+            fx.tokens.super,
+            quadra('Histórico do B', {
+              ...SALAO,
+              uuid_condominio: fx.condominioB.uuid,
+            }),
+          ).expect(201),
+        ).body as EspacoResposta
+      ).uuid;
+
+      await alterar(fx.tokens.super, doA, { taxa_valor: 350 }).expect(200);
+      await alterar(fx.tokens.super, doB, {
+        prazo_cancelamento_sem_taxa_dias: 30,
+      }).expect(200);
+      await alterar(fx.tokens.adminA, doB, { taxa_valor: 999 }).expect(403);
+
+      expect((await historicoDe(doA)).map((r) => r.uuid_condominio)).toEqual([
+        fx.condominioA.uuid,
+        fx.condominioA.uuid,
+      ]);
+      expect((await historicoDe(doB)).map((r) => r.uuid_condominio)).toEqual([
+        fx.condominioB.uuid,
+        fx.condominioB.uuid,
+      ]);
+      expect((await historicoDe(doB)).map((r) => r.taxa_valor)).toEqual([
+        '273.00',
+        '273.00',
+      ]);
     });
   });
 

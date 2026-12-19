@@ -64,6 +64,9 @@ const CAMPOS_RESERVA_AGENDA = [
   'decidida_por',
   'encerrada',
   'registrada_por',
+  // Change `ciencia-da-taxa-na-reserva` (card #308, design D7): sempre nulo
+  // aqui, porque a reserva pela administração não leva ciência.
+  'ciencia_em',
 ];
 
 /** 10:00 de 10/03/2031 em Rio Branco (UTC-5). "Amanhã" é 11/03/2031. */
@@ -818,5 +821,63 @@ describe('Reservas: reserva pela administração (e2e)', () => {
       expect(res.body.message).toBe(MENSAGEM_403_MORADOR);
       expect(await reservasNoDia(areiaB, '2031-03-28')).toEqual([]);
     });
+  });
+
+  /**
+   * Ciência da taxa (card #308, change `ciencia-da-taxa-na-reserva`, tarefa
+   * 2.4, design D5, spec `reservas-de-espacos`, "Reservas sem ciência"): a
+   * reserva pela administração não exige nem aceita a ciência, e grava a
+   * ciência nula, mesmo no espaço com taxa.
+   */
+  describe('ciência da taxa', () => {
+    let salaoComTaxaB: string;
+
+    beforeAll(async () => {
+      salaoComTaxaB = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: 'Adm salão com taxa',
+        taxa_valor: 273,
+        prazo_cancelamento_sem_taxa_dias: 21,
+      });
+    });
+
+    it('Reserva pela administração: o admin reserva o salão com taxa em nome do morador, sem ciência: 201, com a ciência nula e nada gravado no histórico', async () => {
+      const res = await reservarEmNome(fx.tokens.adminB, {
+        uuid_morador: moradorU1.uuid,
+        uuid_espaco: salaoComTaxaB,
+        data: '2031-03-11',
+        hora_inicio: '08:00',
+      }).expect(201);
+
+      expect(res.body).toMatchObject({ ciencia_em: null });
+      expect(
+        await knex('reservas')
+          .where({ uuid: res.body.uuid })
+          .first('ciencia_em', 'uuid_historico_espaco'),
+      ).toEqual({ ciencia_em: null, uuid_historico_espaco: null });
+      expect(
+        await knex('espaco_historico_informacoes').where({
+          uuid_espaco: salaoComTaxaB,
+        }),
+      ).toEqual([]);
+    });
+
+    it.each([true, false])(
+      'administração enviando ciente_taxa %s: 400 (o campo não existe nesta rota), sem gravar',
+      async (valor) => {
+        const res = await reservarEmNome(fx.tokens.adminB, {
+          uuid_morador: moradorU1.uuid,
+          uuid_espaco: salaoComTaxaB,
+          data: '2031-03-12',
+          hora_inicio: '08:00',
+          ciente_taxa: valor,
+        }).expect(400);
+
+        expect(res.body.message).toEqual([
+          'property ciente_taxa should not exist',
+        ]);
+        expect(await reservasNoDia(salaoComTaxaB, '2031-03-12')).toEqual([]);
+      },
+    );
   });
 });

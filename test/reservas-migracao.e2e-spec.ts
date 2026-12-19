@@ -62,6 +62,47 @@ const SUFIXO_TERMOS_USO = '_alter_espacos_add_termos_uso.ts';
 /** Como o `information_schema` descreve `termos_uso`. */
 const COLUNA_TERMOS_USO = { tipo: 'mediumtext', nula: 'YES', padrao: 'NULL' };
 
+/**
+ * Migration da change `ciencia-da-taxa-na-reserva` (card #308, design D1 e
+ * D3): `espaco_historico_informacoes`, o histórico só de inserção da taxa, do
+ * prazo e dos termos de cada espaço, com o registro inicial dos espaços que
+ * já existem.
+ */
+const SUFIXO_HISTORICO_ESPACO = '_create_espaco_historico_informacoes.ts';
+const TABELA_HISTORICO = 'espaco_historico_informacoes';
+const AUTORIA_REGISTRO_INICIAL = 'sistema (registro inicial)';
+
+/** Como o `information_schema` descreve as colunas do histórico. */
+const COLUNAS_HISTORICO = {
+  id: { tipo: 'bigint(20) unsigned', nula: 'NO', padrao: null },
+  uuid: { tipo: 'varchar(36)', nula: 'NO', padrao: null },
+  uuid_condominio: { tipo: 'varchar(36)', nula: 'NO', padrao: null },
+  uuid_espaco: { tipo: 'varchar(36)', nula: 'NO', padrao: null },
+  taxa_valor: { tipo: 'decimal(10,2)', nula: 'YES', padrao: 'NULL' },
+  prazo_cancelamento_sem_taxa_dias: {
+    tipo: 'smallint(5) unsigned',
+    nula: 'YES',
+    padrao: 'NULL',
+  },
+  termos_uso: COLUNA_TERMOS_USO,
+  created_at: { tipo: 'timestamp', nula: 'NO', padrao: 'current_timestamp()' },
+  created_by: { tipo: 'varchar(255)', nula: 'NO', padrao: null },
+};
+
+/**
+ * Migration da change `ciencia-da-taxa-na-reserva` (card #308, design D4):
+ * `reservas.ciencia_em` e `reservas.uuid_historico_espaco`, o instante da
+ * ciência da taxa e o registro do histórico do espaço que estava valendo.
+ */
+const SUFIXO_CIENCIA_TAXA = '_alter_reservas_add_ciencia_taxa.ts';
+const FK_UUID_HISTORICO_ESPACO = 'reservas_uuid_historico_espaco_foreign';
+
+/** Como o `information_schema` descreve as colunas da ciência. */
+const COLUNAS_CIENCIA = {
+  ciencia_em: { tipo: 'timestamp', nula: 'YES', padrao: 'NULL' },
+  uuid_historico_espaco: { tipo: 'varchar(36)', nula: 'YES', padrao: 'NULL' },
+};
+
 interface ColunaNoBanco {
   coluna: string;
   tipo: string;
@@ -95,6 +136,10 @@ const migracaoDaRecorrenciaSemanal = () =>
   migracaoObrigatoria(SUFIXO_RECORRENCIA_SEMANAL);
 
 const migracaoDosTermosDeUso = () => migracaoObrigatoria(SUFIXO_TERMOS_USO);
+
+const migracaoDoHistorico = () => migracaoObrigatoria(SUFIXO_HISTORICO_ESPACO);
+
+const migracaoDaCiencia = () => migracaoObrigatoria(SUFIXO_CIENCIA_TAXA);
 
 /**
  * Tabelas novas de espaços, bloqueios (tarefa 2.1) e reservas (tarefa 3.1)
@@ -185,6 +230,7 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
   async function inserirEspaco(
     uuidCondominio: string,
     nome: string,
+    extra: Record<string, unknown> = {},
   ): Promise<string> {
     const uuid = randomUUID();
     await knex('espacos').insert({
@@ -192,6 +238,7 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
       uuid_condominio: uuidCondominio,
       nome,
       modo: 'livre',
+      ...extra,
       created_by: 'e2e-migracao',
       updated_by: 'e2e-migracao',
     });
@@ -226,6 +273,20 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
       if (await existe('reservas')) {
         await knex('reservas')
           .whereIn('uuid_condominio', condominiosCriados)
+          .del();
+      }
+      // Change `ciencia-da-taxa-na-reserva`: as FKs do histórico para
+      // espaços e condomínios são RESTRICT, e o registro inicial da migration
+      // alcança os espaços inseridos aqui.
+      if (await existe(TABELA_HISTORICO)) {
+        await knex(TABELA_HISTORICO)
+          .whereIn('uuid_condominio', condominiosCriados)
+          .orWhereIn(
+            'uuid_espaco',
+            knex('espacos')
+              .where({ created_by: 'e2e-migracao' })
+              .select('uuid'),
+          )
           .del();
       }
       if (await existe('espacos')) {
@@ -412,6 +473,8 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
         decidida_em: { tipo: 'timestamp', nula: 'YES', padrao: 'NULL' },
         // Change `reserva-pela-administracao` (card #281, design D2).
         registrada_por: { tipo: 'varchar(36)', nula: 'YES', padrao: 'NULL' },
+        // Change `ciencia-da-taxa-na-reserva` (card #308, design D4).
+        ...COLUNAS_CIENCIA,
         created_at: {
           tipo: 'timestamp',
           nula: 'NO',
@@ -445,6 +508,7 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
         cancelada_por: 'usuarios.uuid',
         decidida_por: 'usuarios.uuid',
         registrada_por: 'usuarios.uuid',
+        uuid_historico_espaco: `${TABELA_HISTORICO}.uuid`,
       });
     });
   });
@@ -460,21 +524,26 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
     // `termos-de-uso-por-espaco`), de `espacos`, e as da recorrência semanal
     // (change `bloqueios-recorrentes-por-horario`), de `espaco_bloqueios`,
     // saem primeiro e voltam com o `latest`: se ficassem registradas, o
-    // `latest` recriaria a tabela sem elas.
+    // `latest` recriaria a tabela sem elas. O histórico das informações do
+    // espaço (change `ciencia-da-taxa-na-reserva`) tem FK para `espacos` e
+    // sai antes dela, depois das colunas da ciência em `reservas`, que têm FK
+    // para ele.
     const aplicadas = (await knex('knex_migrations').pluck('name')) as string[];
     const daChange = aplicadas
       .filter((nome) =>
-        /_(create_(espacos|espaco_bloqueios|reservas)_table|alter_reservas_add_registrada_por|alter_espacos_add_(exibir_quem_reservou|termos_uso)|alter_espaco_bloqueios_add_recorrencia_semanal)\.ts$/.test(
+        /_(create_(espacos|espaco_bloqueios|reservas)_table|alter_reservas_add_(registrada_por|ciencia_taxa)|alter_espacos_add_(exibir_quem_reservou|termos_uso)|alter_espaco_bloqueios_add_recorrencia_semanal|create_espaco_historico_informacoes)\.ts$/.test(
           nome,
         ),
       )
       .sort()
       .reverse();
 
-    // O seed cria os espaços iniciais no condomínio do seed (tarefa 5.2): as
-    // linhas voltam depois do `latest`, como o globalSetup as entregou.
+    // O seed cria os espaços iniciais no condomínio do seed (tarefa 5.2),
+    // com o histórico deles: as linhas voltam depois do `latest`, como o
+    // globalSetup as entregou, na ordem das FKs.
     const linhas = {
       espacos: await knex('espacos').select('*'),
+      [TABELA_HISTORICO]: await knex(TABELA_HISTORICO).select('*'),
       espaco_bloqueios: await knex('espaco_bloqueios').select('*'),
       reservas: await knex('reservas').select('*'),
     };
@@ -482,7 +551,7 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
     for (const nome of daChange) {
       await knex.migrate.down({ name: nome });
     }
-    for (const tabela of tabelas) {
+    for (const tabela of [...tabelas, TABELA_HISTORICO]) {
       expect({ tabela, existe: await existe(tabela) }).toEqual({
         tabela,
         existe: false,
@@ -490,12 +559,17 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
     }
 
     await knex.migrate.latest();
-    for (const tabela of tabelas) {
+    for (const tabela of [...tabelas, TABELA_HISTORICO]) {
       expect({ tabela, existe: await existe(tabela) }).toEqual({
         tabela,
         existe: true,
       });
     }
+    // O registro inicial rodou com `espacos` vazia: o histórico volta só com
+    // as linhas guardadas acima.
+    expect(await knex(TABELA_HISTORICO).count({ total: '*' })).toEqual([
+      { total: 0 },
+    ]);
 
     for (const [tabela, doBanco] of Object.entries(linhas)) {
       if (doBanco.length > 0) {
@@ -902,6 +976,445 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
 
       await knex.migrate.latest();
       expect((await colunas('espacos')).termos_uso).toEqual(COLUNA_TERMOS_USO);
+    });
+  });
+
+  /**
+   * `espaco_historico_informacoes` (change `ciencia-da-taxa-na-reserva`, card
+   * #308, tarefa 1.3, design D1 e D3, spec `espacos-reservaveis`, "Histórico
+   * das informações do espaço" e "Quando o histórico do espaço é gravado"):
+   * tabela só de inserção, com o `id` sequencial (a ordem dos registros, já
+   * que o `created_at` não tem frações), o `uuid` único (a referência que a
+   * reserva guarda) e o registro inicial de cada espaço que já existe.
+   * Aditiva e idempotente, como as migrations da F1.
+   */
+  describe('espaco_historico_informacoes (histórico das informações do espaço)', () => {
+    /** 30.000 "€" de 3 bytes: mais de 65.535 bytes, e mais de 2.048 caracteres. */
+    const TERMOS_LONGOS = `<p>${'€'.repeat(30000)}</p>`;
+
+    const CAMPOS_DO_REGISTRO = [
+      'uuid',
+      'uuid_condominio',
+      'uuid_espaco',
+      'taxa_valor',
+      'prazo_cancelamento_sem_taxa_dias',
+      'termos_uso',
+      'created_by',
+    ];
+
+    const registrosDe = (uuidEspaco: string) =>
+      knex(TABELA_HISTORICO)
+        .where({ uuid_espaco: uuidEspaco })
+        .orderBy('id', 'asc')
+        .select(CAMPOS_DO_REGISTRO);
+
+    /** Quantos registros cada espaço do banco tem: uuid → total. */
+    async function registrosPorEspaco(): Promise<Record<string, number>> {
+      const linhas = await knex('espacos as e')
+        .leftJoin(`${TABELA_HISTORICO} as h`, 'h.uuid_espaco', 'e.uuid')
+        .groupBy('e.uuid')
+        .select('e.uuid', knex.raw('COUNT(h.id) AS total'));
+
+      return Object.fromEntries(
+        linhas.map(({ uuid, total }) => [uuid, Number(total)]),
+      );
+    }
+
+    /** Cada espaço com ao menos um registro, sem mudar quem já tinha. */
+    const comUmAoMenos = (antes: Record<string, number>) =>
+      Object.fromEntries(
+        Object.entries(antes).map(([uuid, total]) => [
+          uuid,
+          Math.max(total, 1),
+        ]),
+      );
+
+    /** Regras das FKs da tabela: coluna → alvo, ON UPDATE e ON DELETE. */
+    async function regrasDasFks(
+      tabela: string,
+    ): Promise<
+      Record<string, { alvo: string; atualizar: string; excluir: string }>
+    > {
+      const [linhas] = (await knex.raw(
+        `SELECT k.COLUMN_NAME AS coluna,
+                CONCAT(k.REFERENCED_TABLE_NAME, '.', k.REFERENCED_COLUMN_NAME) AS alvo,
+                r.UPDATE_RULE AS atualizar, r.DELETE_RULE AS excluir
+           FROM information_schema.REFERENTIAL_CONSTRAINTS r
+           JOIN information_schema.KEY_COLUMN_USAGE k
+             ON k.CONSTRAINT_SCHEMA = r.CONSTRAINT_SCHEMA
+            AND k.CONSTRAINT_NAME = r.CONSTRAINT_NAME
+            AND k.TABLE_NAME = r.TABLE_NAME
+          WHERE r.CONSTRAINT_SCHEMA = DATABASE() AND r.TABLE_NAME = ?`,
+        [tabela],
+      )) as [
+        Array<{
+          coluna: string;
+          alvo: string;
+          atualizar: string;
+          excluir: string;
+        }>,
+        unknown,
+      ];
+
+      return Object.fromEntries(
+        linhas.map(({ coluna, ...regras }) => [coluna, regras]),
+      );
+    }
+
+    /** O histórico e as referências das reservas a ele, para restaurar. */
+    async function guardarHistorico() {
+      return {
+        registros: (await knex(TABELA_HISTORICO).select('*')) as object[],
+        ciencias: await knex('reservas')
+          .whereNotNull('uuid_historico_espaco')
+          .select('uuid', 'ciencia_em', 'uuid_historico_espaco'),
+      };
+    }
+
+    /**
+     * Devolve o histórico ao que estava antes do teste (o do seed e o dos
+     * outros arquivos), sem os registros iniciais gravados aqui, e as
+     * reservas às referências que tinham.
+     */
+    async function restaurarHistorico(
+      guardado: Awaited<ReturnType<typeof guardarHistorico>>,
+    ): Promise<void> {
+      await knex('reservas')
+        .whereNotNull('uuid_historico_espaco')
+        .update({ ciencia_em: null, uuid_historico_espaco: null });
+      await knex(TABELA_HISTORICO).del();
+      if (guardado.registros.length > 0) {
+        await knex(TABELA_HISTORICO).insert(guardado.registros);
+      }
+      for (const { uuid, ...ciencia } of guardado.ciencias) {
+        await knex('reservas').where({ uuid }).update(ciencia);
+      }
+    }
+
+    it('existe a migration', () => {
+      expect(migracaoDoHistorico()).toBeDefined();
+    });
+
+    it('colunas, tipos, nulos e padrões do design D1, com o id em auto incremento', async () => {
+      expect(await colunas(TABELA_HISTORICO)).toEqual(COLUNAS_HISTORICO);
+
+      const [extra] = (await knex.raw(
+        `SELECT EXTRA AS extra FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'id'`,
+        [TABELA_HISTORICO],
+      )) as [Array<{ extra: string }>, unknown];
+      expect(extra[0].extra).toBe('auto_increment');
+    });
+
+    it('chave primária id, uuid único, índice (uuid_espaco, id) e FKs RESTRICT para condominios e espacos', async () => {
+      const lista = await indices(TABELA_HISTORICO);
+      expect(lista.PRIMARY).toEqual({ unico: true, colunas: ['id'] });
+      expect(Object.values(lista)).toContainEqual({
+        unico: true,
+        colunas: ['uuid'],
+      });
+      expect(Object.values(lista)).toContainEqual({
+        unico: false,
+        colunas: ['uuid_espaco', 'id'],
+      });
+
+      const restrita = { atualizar: 'RESTRICT', excluir: 'RESTRICT' };
+      expect(await regrasDasFks(TABELA_HISTORICO)).toEqual({
+        uuid_condominio: { alvo: 'condominios.uuid', ...restrita },
+        uuid_espaco: { alvo: 'espacos.uuid', ...restrita },
+      });
+    });
+
+    it('Espaço que já existia: num banco com espaços gravados pela API 1.5.0, cada espaço ganha um registro inicial com a taxa, o prazo e os termos (inteiros) daquele momento; o down remove a tabela', async () => {
+      const nome = migracaoDoHistorico();
+      const condominio = await inserirCondominio('historico');
+      const guardado = await guardarHistorico();
+
+      // As colunas da ciência têm FK para o histórico: saem antes, como no
+      // `migrate:rollback` do lote do deploy.
+      await knex.migrate.down({ name: migracaoDaCiencia() });
+      await knex.migrate.down({ name: nome });
+      expect(await existe(TABELA_HISTORICO)).toBe(false);
+      expect(await registrada(nome)).toBe(false);
+
+      // Espaços gravados pela API 1.5.0, que não conhece o histórico.
+      const salao = await inserirEspaco(
+        condominio,
+        'Salão antes do histórico',
+        {
+          taxa_valor: 273,
+          prazo_cancelamento_sem_taxa_dias: 21,
+          termos_uso: TERMOS_LONGOS,
+        },
+      );
+      const quadra = await inserirEspaco(
+        condominio,
+        'Quadra antes do histórico',
+      );
+
+      try {
+        await knex.migrate.latest();
+
+        expect(await registrada(nome)).toBe(true);
+        expect(await registrosDe(salao)).toEqual([
+          {
+            uuid: expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown,
+            uuid_condominio: condominio,
+            uuid_espaco: salao,
+            taxa_valor: '273.00',
+            prazo_cancelamento_sem_taxa_dias: 21,
+            termos_uso: TERMOS_LONGOS,
+            created_by: AUTORIA_REGISTRO_INICIAL,
+          },
+        ]);
+        expect(await registrosDe(quadra)).toEqual([
+          {
+            uuid: expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown,
+            uuid_condominio: condominio,
+            uuid_espaco: quadra,
+            taxa_valor: null,
+            prazo_cancelamento_sem_taxa_dias: null,
+            termos_uso: null,
+            created_by: AUTORIA_REGISTRO_INICIAL,
+          },
+        ]);
+
+        // Todos os espaços do banco (os do seed inclusive): um registro cada.
+        const porEspaco = await registrosPorEspaco();
+        expect(Object.values(porEspaco).length).toBeGreaterThan(2);
+        expect(porEspaco).toEqual(
+          Object.fromEntries(Object.keys(porEspaco).map((uuid) => [uuid, 1])),
+        );
+      } finally {
+        await restaurarHistorico(guardado);
+      }
+    });
+
+    it('rodar de novo não duplica: com a tabela já criada, parte dos registros iniciais gravada e a migration sem registro, o latest grava só os que faltam', async () => {
+      const nome = migracaoDoHistorico();
+      const condominio = await inserirCondominio('historico_retomada');
+      const guardado = await guardarHistorico();
+
+      const comRegistro = await inserirEspaco(condominio, 'Salão da retomada', {
+        taxa_valor: 150,
+      });
+      const semRegistro = await inserirEspaco(condominio, 'Quadra da retomada');
+      // Estado de uma execução que caiu no meio do registro inicial.
+      const uuidJaGravado = randomUUID();
+      await knex(TABELA_HISTORICO).insert({
+        uuid: uuidJaGravado,
+        uuid_condominio: condominio,
+        uuid_espaco: comRegistro,
+        taxa_valor: 150,
+        created_by: AUTORIA_REGISTRO_INICIAL,
+      });
+      await knex('knex_migrations').where({ name: nome }).del();
+      const antes = await registrosPorEspaco();
+
+      try {
+        await knex.migrate.latest();
+
+        expect(await registrada(nome)).toBe(true);
+        expect(await registrosPorEspaco()).toEqual(comUmAoMenos(antes));
+        expect(await registrosDe(comRegistro)).toMatchObject([
+          { uuid: uuidJaGravado, taxa_valor: '150.00' },
+        ]);
+        expect(await registrosDe(semRegistro)).toMatchObject([
+          { taxa_valor: null, created_by: AUTORIA_REGISTRO_INICIAL },
+        ]);
+
+        // E de novo, com tudo gravado: nada muda.
+        const depois = await registrosPorEspaco();
+        await knex('knex_migrations').where({ name: nome }).del();
+        await knex.migrate.latest();
+        expect(await registrosPorEspaco()).toEqual(depois);
+      } finally {
+        await restaurarHistorico(guardado);
+      }
+    });
+  });
+
+  /**
+   * `reservas.ciencia_em` e `reservas.uuid_historico_espaco` (change
+   * `ciencia-da-taxa-na-reserva`, card #308, tarefa 2.3, design D4): o
+   * instante da ciência da taxa e o registro do histórico do espaço que
+   * estava valendo, com FK RESTRICT para `espaco_historico_informacoes.uuid`.
+   * Aditivas: nulas nas reservas que já existem e nas gravadas pela API
+   * 1.5.0; idempotentes, como as migrations da F1.
+   */
+  describe('ciencia_em e uuid_historico_espaco (ciência da taxa)', () => {
+    const NOMES_DAS_COLUNAS = Object.keys(COLUNAS_CIENCIA);
+
+    /** As colunas da ciência que existem hoje em `reservas`. */
+    const colunasDaCiencia = async () => {
+      const todas = await colunas('reservas');
+      return Object.fromEntries(
+        Object.entries(todas).filter(([coluna]) =>
+          NOMES_DAS_COLUNAS.includes(coluna),
+        ),
+      );
+    };
+
+    /** Regras da FK de `uuid_historico_espaco`, ou `undefined` sem ela. */
+    async function fkDaCiencia(): Promise<
+      { alvo: string; atualizar: string; excluir: string } | undefined
+    > {
+      const [linhas] = (await knex.raw(
+        `SELECT CONCAT(k.REFERENCED_TABLE_NAME, '.', k.REFERENCED_COLUMN_NAME) AS alvo,
+                r.UPDATE_RULE AS atualizar, r.DELETE_RULE AS excluir
+           FROM information_schema.REFERENTIAL_CONSTRAINTS r
+           JOIN information_schema.KEY_COLUMN_USAGE k
+             ON k.CONSTRAINT_SCHEMA = r.CONSTRAINT_SCHEMA
+            AND k.CONSTRAINT_NAME = r.CONSTRAINT_NAME
+            AND k.TABLE_NAME = r.TABLE_NAME
+          WHERE r.CONSTRAINT_SCHEMA = DATABASE() AND r.TABLE_NAME = ?
+            AND r.CONSTRAINT_NAME = ?`,
+        ['reservas', FK_UUID_HISTORICO_ESPACO],
+      )) as [
+        Array<{ alvo: string; atualizar: string; excluir: string }>,
+        unknown,
+      ];
+
+      return linhas[0];
+    }
+
+    const FK_ESPERADA = {
+      alvo: `${TABELA_HISTORICO}.uuid`,
+      atualizar: 'RESTRICT',
+      excluir: 'RESTRICT',
+    };
+
+    const cienciaDa = (uuid: string) =>
+      knex('reservas')
+        .where({ uuid })
+        .first('ciencia_em', 'uuid_historico_espaco');
+
+    /** Reserva gravada como a API 1.5.0 grava, sem as colunas da ciência. */
+    async function inserirReservaDa150(
+      rotulo: string,
+      extra: Record<string, unknown> = {},
+    ): Promise<string> {
+      const condominio = await inserirCondominio(rotulo);
+      const espaco = await inserirEspaco(condominio, `Espaço ${rotulo}`);
+      const unidade = await knex('unidades')
+        .where({ uuid_condominio: condominioSeed })
+        .first<{ uuid: string }>('uuid');
+      const usuario = await knex('usuarios')
+        .where({ uuid_condominio: condominioSeed })
+        .first<{ uuid: string }>('uuid');
+
+      const uuid = randomUUID();
+      await knex('reservas').insert({
+        uuid,
+        uuid_condominio: condominio,
+        uuid_espaco: espaco,
+        uuid_unidade: unidade.uuid,
+        uuid_usuario: usuario.uuid,
+        data: '2031-03-11',
+        hora_inicio: '08:00',
+        hora_fim: '09:00',
+        status: 'confirmada',
+        ...extra,
+        created_by: 'e2e-migracao',
+        updated_by: 'e2e-migracao',
+      });
+      return uuid;
+    }
+
+    it('existe a migration', () => {
+      expect(migracaoDaCiencia()).toBeDefined();
+    });
+
+    it('TIMESTAMP e VARCHAR(36), nulas e sem padrão, logo depois de registrada_por, com FK RESTRICT para espaco_historico_informacoes.uuid', async () => {
+      expect(await colunasDaCiencia()).toEqual(COLUNAS_CIENCIA);
+
+      const ordem = Object.keys(await colunas('reservas'));
+      const depoisDeQuemRegistrou = ordem.indexOf('registrada_por');
+      expect(
+        ordem.slice(depoisDeQuemRegistrou, depoisDeQuemRegistrou + 3),
+      ).toEqual(['registrada_por', 'ciencia_em', 'uuid_historico_espaco']);
+      expect(await fkDaCiencia()).toEqual(FK_ESPERADA);
+    });
+
+    it('a FK recusa um registro de histórico que não existe', async () => {
+      await expect(
+        inserirReservaDa150('ciencia_fk', {
+          ciencia_em: new Date(),
+          uuid_historico_espaco: randomUUID(),
+        }),
+      ).rejects.toMatchObject({ code: 'ER_NO_REFERENCED_ROW_2' });
+    });
+
+    it('a reserva que já existia e o INSERT da API 1.5.0 ficam com a ciência nula; o down remove a FK e as colunas, e o latest as recria', async () => {
+      const nome = migracaoDaCiencia();
+
+      await knex.migrate.down({ name: nome });
+      expect(await colunasDaCiencia()).toEqual({});
+      expect(await fkDaCiencia()).toBeUndefined();
+      expect(await registrada(nome)).toBe(false);
+
+      // Reserva gravada pela API 1.5.0, que não conhece as colunas.
+      const antes = await inserirReservaDa150('ciencia_antes');
+
+      await knex.migrate.latest();
+
+      expect(await registrada(nome)).toBe(true);
+      expect(await colunasDaCiencia()).toEqual(COLUNAS_CIENCIA);
+      expect(await fkDaCiencia()).toEqual(FK_ESPERADA);
+      const nula = { ciencia_em: null, uuid_historico_espaco: null };
+      expect(await cienciaDa(antes)).toEqual(nula);
+
+      // A 1.5.0 continua no ar durante o deploy: o INSERT dela, sem as
+      // colunas, grava nulo nelas.
+      const depois = await inserirReservaDa150('ciencia_depois');
+      expect(await cienciaDa(depois)).toEqual(nula);
+    });
+
+    it('retomada: com as colunas já criadas e sem a FK, o latest cria só a FK', async () => {
+      const nome = migracaoDaCiencia();
+      // Estado de uma execução que caiu entre as colunas e a FK.
+      await knex.schema.alterTable('reservas', (table) => {
+        table.dropForeign(['uuid_historico_espaco'], FK_UUID_HISTORICO_ESPACO);
+      });
+      await knex('knex_migrations').where({ name: nome }).del();
+
+      await knex.migrate.latest();
+
+      expect(await fkDaCiencia()).toEqual(FK_ESPERADA);
+      expect(await colunasDaCiencia()).toEqual(COLUNAS_CIENCIA);
+      expect(await registrada(nome)).toBe(true);
+    });
+
+    it('retomada: com só ciencia_em criada, o latest cria a outra coluna e a FK', async () => {
+      const nome = migracaoDaCiencia();
+      await knex.schema.alterTable('reservas', (table) => {
+        table.dropForeign(['uuid_historico_espaco'], FK_UUID_HISTORICO_ESPACO);
+      });
+      await knex.schema.alterTable('reservas', (table) => {
+        table.dropColumn('uuid_historico_espaco');
+      });
+      await knex('knex_migrations').where({ name: nome }).del();
+
+      await knex.migrate.latest();
+
+      expect(await colunasDaCiencia()).toEqual(COLUNAS_CIENCIA);
+      expect(await fkDaCiencia()).toEqual(FK_ESPERADA);
+      expect(await registrada(nome)).toBe(true);
+    });
+
+    it('rollback interrompido: sem a FK, o down remove as colunas sem falhar', async () => {
+      const nome = migracaoDaCiencia();
+      await knex.schema.alterTable('reservas', (table) => {
+        table.dropForeign(['uuid_historico_espaco'], FK_UUID_HISTORICO_ESPACO);
+      });
+
+      await knex.migrate.down({ name: nome });
+      expect(await colunasDaCiencia()).toEqual({});
+      expect(await registrada(nome)).toBe(false);
+
+      await knex.migrate.latest();
+      expect(await colunasDaCiencia()).toEqual(COLUNAS_CIENCIA);
+      expect(await fkDaCiencia()).toEqual(FK_ESPERADA);
     });
   });
 });

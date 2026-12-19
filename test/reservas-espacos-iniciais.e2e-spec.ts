@@ -63,6 +63,27 @@ describe('Reservas: espaços iniciais do Recanto Verde (integração)', () => {
       .orderBy('nome')
       .select(REGRAS);
 
+  /**
+   * Histórico das informações dos espaços do condomínio (change
+   * `ciencia-da-taxa-na-reserva`, card #308), na ordem do nome do espaço e
+   * do registro.
+   */
+  const historico = () =>
+    knex('espaco_historico_informacoes as h')
+      .join('espacos as e', 'e.uuid', 'h.uuid_espaco')
+      .where('e.uuid_condominio', condominio)
+      .orderBy('e.nome')
+      .orderBy('h.id')
+      .select(
+        'e.nome',
+        'h.uuid',
+        'h.uuid_condominio',
+        'h.taxa_valor',
+        'h.prazo_cancelamento_sem_taxa_dias',
+        'h.termos_uso',
+        'h.created_by',
+      );
+
   /** Bloqueios do salão como DD/MM, com a marca de anual e o motivo. */
   const bloqueiosDoSalao = async () =>
     (
@@ -104,6 +125,10 @@ describe('Reservas: espaços iniciais do Recanto Verde (integração)', () => {
 
   afterAll(async () => {
     await knex('espaco_bloqueios').where({ uuid_condominio: condominio }).del();
+    // O histórico (card #308) tem FK RESTRICT para espaços e condomínios.
+    await knex('espaco_historico_informacoes')
+      .where({ uuid_condominio: condominio })
+      .del();
     await knex('espacos').where({ uuid_condominio: condominio }).del();
     await knex('condominios').where({ uuid: condominio }).del();
     await knex.destroy();
@@ -169,6 +194,37 @@ describe('Reservas: espaços iniciais do Recanto Verde (integração)', () => {
     ]);
   });
 
+  /**
+   * Card #308 (change `ciencia-da-taxa-na-reserva`, tarefa 1.6, spec
+   * `espacos-reservaveis`, "Quando o histórico do espaço é gravado", "Espaço
+   * criado"): cada espaço inicial nasce com um registro no histórico.
+   */
+  it('Espaço criado: cada espaço inicial tem um registro no histórico, no condomínio dele, com os valores com que nasceu e a autoria do procedimento', async () => {
+    const semInformacoes = {
+      uuid_condominio: condominio,
+      taxa_valor: null,
+      prazo_cancelamento_sem_taxa_dias: null,
+      termos_uso: null,
+      created_by: 'system',
+    };
+
+    expect(
+      (await historico()).map(({ uuid: _uuid, ...resto }) => resto),
+    ).toEqual([
+      { ...semInformacoes, nome: 'Academia' },
+      { ...semInformacoes, nome: 'Paredão' },
+      { ...semInformacoes, nome: 'Quadra de areia' },
+      { ...semInformacoes, nome: 'Quadra de tênis' },
+      { ...semInformacoes, nome: 'Quadra poliesportiva' },
+      {
+        ...semInformacoes,
+        nome: 'Salão de festas',
+        taxa_valor: '273.00',
+        prazo_cancelamento_sem_taxa_dias: 21,
+      },
+    ]);
+  });
+
   it('Bloqueios anuais do salão: 24/12, 25/12, 31/12 e 01/01, de um dia cada', async () => {
     const anual = (dia: string, motivo: string) => ({
       inicio: dia,
@@ -186,11 +242,13 @@ describe('Reservas: espaços iniciais do Recanto Verde (integração)', () => {
     ]);
   });
 
-  it('Rodar duas vezes: um único espaço de cada nome e um único bloqueio de cada data', async () => {
+  it('Rodar duas vezes: um único espaço de cada nome, um único bloqueio de cada data e um único registro de histórico de cada espaço', async () => {
     const antes = {
       espacos: await espacos(),
       bloqueios: await bloqueiosDoSalao(),
+      historico: await historico(),
     };
+    expect(antes.historico).toHaveLength(6);
 
     const resumo = await semearEspacosIniciais(knex, condominio, 2027);
 
@@ -210,6 +268,7 @@ describe('Reservas: espaços iniciais do Recanto Verde (integração)', () => {
     expect({
       espacos: await espacos(),
       bloqueios: await bloqueiosDoSalao(),
+      historico: await historico(),
     }).toEqual(antes);
   });
 
@@ -224,9 +283,16 @@ describe('Reservas: espaços iniciais do Recanto Verde (integração)', () => {
       .where({ uuid_espaco: salao.uuid })
       .whereRaw("DATE_FORMAT(data_inicio, '%m-%d') = '12-25'")
       .del();
-    await knex('espacos')
-      .where({ uuid_condominio: condominio, nome: 'Academia' })
+    const academia = knex('espacos').where({
+      uuid_condominio: condominio,
+      nome: 'Academia',
+    });
+    // O histórico (card #308) tem FK RESTRICT para o espaço: sai antes.
+    await knex('espaco_historico_informacoes')
+      .whereIn('uuid_espaco', academia.clone().select('uuid'))
       .del();
+    await academia.del();
+    const historicoAntes = await historico();
 
     const resumo = await semearEspacosIniciais(knex, condominio, 2026);
 
@@ -237,6 +303,16 @@ describe('Reservas: espaços iniciais do Recanto Verde (integração)', () => {
         .where({ uuid_condominio: condominio, nome: 'Quadra de tênis' })
         .first('hora_abertura'),
     ).toEqual({ hora_abertura: '05:00:00' });
+    // Só a academia recriada ganha registro; o ajuste do admin feito direto
+    // no banco não é taxa, prazo nem termos.
+    const historicoDepois = await historico();
+    expect(historicoDepois).toHaveLength(6);
+    expect(historicoDepois.filter((r) => r.nome !== 'Academia')).toEqual(
+      historicoAntes,
+    );
+    expect(historicoDepois.filter((r) => r.nome === 'Academia')).toMatchObject([
+      { taxa_valor: null, created_by: 'system' },
+    ]);
   });
 
   it('condomínio inexistente ou excluído: erro, sem gravar nada', async () => {

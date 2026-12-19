@@ -34,8 +34,9 @@ const REGISTRADORES = {
 
 /**
  * Linha da consulta com relações: reserva confirmada de amanhã, das 08:00 às
- * 09:00, do `morador-1`. Com `registrador`, feita pela administração, como a
- * API a grava (registrada e decidida por quem registrou).
+ * 09:00, do `morador-1`, sem ciência da taxa. Com `registrador`, feita pela
+ * administração, como a API a grava (registrada e decidida por quem
+ * registrou).
  */
 function linha(
   registrador?: keyof typeof REGISTRADORES,
@@ -58,6 +59,8 @@ function linha(
     decidida_por: quem?.uuid ?? null,
     decidida_em: quem ? new Date('2031-03-10T15:00:00Z') : null,
     registrada_por: quem?.uuid ?? null,
+    ciencia_em: null,
+    uuid_historico_espaco: null,
     created_at: new Date('2031-03-10T15:00:00Z'),
     created_by: 'quem@teste.com',
     updated_at: new Date('2031-03-10T15:00:00Z'),
@@ -164,6 +167,51 @@ describe('consulta-reservas: reserva feita pela administração', () => {
         }
       },
     );
+  });
+});
+
+/**
+ * Ciência da taxa (change `ciencia-da-taxa-na-reserva`, card #308, tarefa
+ * 2.6, design D7, spec `reservas-de-espacos`, "Agenda do condomínio para o
+ * admin", "Ciência na agenda"): o item da agenda traz `ciencia_em`, o
+ * instante da ciência ou nulo; o item do morador não muda.
+ */
+describe('consulta-reservas: ciência da taxa', () => {
+  const CIENCIA = new Date('2031-03-10T15:00:00Z');
+
+  const comCiencia = (): LinhaReservaComRelacoes => ({
+    ...linha(),
+    ciencia_em: CIENCIA,
+    uuid_historico_espaco: 'registro-1',
+  });
+
+  it.each([ADMIN, SUPER])(
+    'Ciência na agenda: a reserva com ciência traz ciencia_em com o instante (visto pelo %o)',
+    (ator) => {
+      expect(itemDeAgenda(comCiencia(), ator, AGORA)).toMatchObject({
+        ciencia_em: CIENCIA,
+      });
+    },
+  );
+
+  it('Ciência na agenda: sem ciência registrada, ciencia_em é nulo', () => {
+    expect(itemDeAgenda(linha(), ADMIN, AGORA)).toHaveProperty(
+      'ciencia_em',
+      null,
+    );
+  });
+
+  it('a referência ao histórico não vai para a agenda', () => {
+    expect(itemDeAgenda(comCiencia(), ADMIN, AGORA)).not.toHaveProperty(
+      'uuid_historico_espaco',
+    );
+  });
+
+  it('o item do morador (POST /reservas e /reservas/minhas) não ganha a ciência', () => {
+    const item = itemDoMorador(comCiencia(), MORADOR, AGORA);
+
+    expect(item).not.toHaveProperty('ciencia_em');
+    expect(item).not.toHaveProperty('uuid_historico_espaco');
   });
 });
 

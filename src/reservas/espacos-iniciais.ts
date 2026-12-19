@@ -3,6 +3,8 @@ import { Knex } from 'knex';
 import { LimiteTipo } from './enums/limite-tipo.enum';
 import { ModoEspaco } from './enums/modo-espaco.enum';
 import { QuemPodeReservar } from './enums/quem-pode-reservar.enum';
+import { registrarHistorico } from './historico-espaco';
+import { Espaco } from './interfaces/espaco.interface';
 
 /**
  * Espaços iniciais do Recanto Verde (change `reservas-de-espacos`, design
@@ -89,9 +91,11 @@ const doisDigitos = (n: number) => String(n).padStart(2, '0');
 /**
  * Cria, numa transação, os espaços que faltam (pelo nome, no condomínio) e os
  * bloqueios anuais do salão que faltam (pelo dia e mês, anuais, do salão).
- * Idempotente: o que já existe, inclusive com regras ajustadas pelo admin,
- * fica como está. `ano` é só o ano gravado na data dos bloqueios anuais (que
- * valem pelo dia e mês).
+ * Cada espaço criado ganha o registro inicial no histórico das informações
+ * (card #308, change `ciencia-da-taxa-na-reserva`, design D2), com a mesma
+ * autoria. Idempotente: o que já existe, inclusive com regras ajustadas pelo
+ * admin, fica como está, sem registro novo. `ano` é só o ano gravado na data
+ * dos bloqueios anuais (que valem pelo dia e mês).
  */
 export async function semearEspacosIniciais(
   knex: Knex,
@@ -128,8 +132,9 @@ export async function semearEspacosIniciais(
         continue;
       }
 
+      const uuid = randomUUID();
       await trx('espacos').insert({
-        uuid: randomUUID(),
+        uuid,
         uuid_condominio: uuidCondominio,
         ativo: true,
         requer_aprovacao: false,
@@ -137,6 +142,12 @@ export async function semearEspacosIniciais(
         created_by: AUTORIA,
         updated_by: AUTORIA,
       });
+      // O histórico com os valores como ficaram gravados.
+      await registrarHistorico(
+        trx,
+        (await trx<Espaco>('espacos').where({ uuid }).first())!,
+        AUTORIA,
+      );
       resumo.espacosCriados.push(espaco.nome);
     }
 

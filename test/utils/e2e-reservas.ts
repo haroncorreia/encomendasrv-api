@@ -210,7 +210,9 @@ export async function inserirReservaE2E(
 
 /**
  * Remove, na ordem das FKs, o que foi registrado e o que a API criou nos
- * espaços registrados: reservas, bloqueios e espaços.
+ * espaços registrados: reservas, histórico das informações do espaço (change
+ * `ciencia-da-taxa-na-reserva`: a API só insere nele, e as FKs são
+ * RESTRICT), bloqueios e espaços.
  */
 export async function removerReservasE2E(
   knex: Knex,
@@ -219,6 +221,9 @@ export async function removerReservasE2E(
   await knex('reservas')
     .whereIn('uuid', registro.reservas)
     .orWhereIn('uuid_espaco', registro.espacos)
+    .del();
+  await knex('espaco_historico_informacoes')
+    .whereIn('uuid_espaco', registro.espacos)
     .del();
   await knex('espaco_bloqueios')
     .whereIn('uuid', registro.bloqueios)

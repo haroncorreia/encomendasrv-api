@@ -27,6 +27,15 @@ export interface Reserva {
    * morador reservou.
    */
   registrada_por: string | null;
+  /**
+   * Ciência da taxa declarada pelo morador (change
+   * `ciencia-da-taxa-na-reserva`, card #308, design D4): o instante e o
+   * registro do histórico do espaço que estava valendo. Nulos sem ciência:
+   * espaço sem taxa, reserva pela administração, app 1.5.0 e as reservas
+   * anteriores à change.
+   */
+  ciencia_em: Date | null;
+  uuid_historico_espaco: string | null;
   created_at: Date;
   created_by: string;
   updated_at: Date;
@@ -86,6 +95,14 @@ export interface ReservaAgendaItem {
    * morador reservou. `reservado_por` continua sendo o morador.
    */
   registrada_por: PessoaResumo | null;
+  /**
+   * Instante em que o morador declarou ciência da taxa de uso (change
+   * `ciencia-da-taxa-na-reserva`, card #308, design D7), em ISO 8601 (UTC)
+   * no JSON; nulo sem ciência registrada (espaço sem taxa, reserva pela
+   * administração, app 1.5.0 e reservas anteriores). Só nas respostas de
+   * admin e super: o morador não recebe o campo.
+   */
+  ciencia_em: Date | null;
 }
 
 /**

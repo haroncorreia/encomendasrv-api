@@ -24,6 +24,7 @@ import {
   FotoModuloReservas,
   inserirBloqueioE2E,
   inserirEspacoE2E,
+  inserirReservaE2E,
   novoRegistroReservas,
   removerReservasE2E,
   restaurarModuloReservas,
@@ -747,5 +748,287 @@ describe('Reservas: criar (e2e)', () => {
     } finally {
       await definirModuloReservas(knex, fx.condominioB.uuid, true);
     }
+  });
+
+  /**
+   * Ciência da taxa na reserva do morador (card #308, change
+   * `ciencia-da-taxa-na-reserva`, tarefa 2.4, design D5 e D6, spec
+   * `reservas-de-espacos`, "Ciência da taxa na reserva" e "Reservas sem
+   * ciência"): no espaço com taxa maior que zero, `ciente_taxa: true` grava o
+   * instante da ciência e o registro do histórico vigente; `false` dá 400; o
+   * corpo do app 1.5.0, sem o campo, continua 201 com a ciência nula. A
+   * resposta do `POST /reservas` não muda. Cada teste usa uma data, por causa
+   * do limite de uma hora por dia da unidade.
+   */
+  describe('Ciência da taxa', () => {
+    const TABELA_HISTORICO = 'espaco_historico_informacoes';
+    const MENSAGEM_400_CIENCIA =
+      'Para reservar este espaço, é preciso declarar ciência da taxa de uso.';
+    const AUTORIA_CONFERENCIA = 'sistema (conferência na reserva)';
+    const SEM_CIENCIA = { ciencia_em: null, uuid_historico_espaco: null };
+
+    let salaoComTaxa: string;
+
+    /** Espaço de blocos de uma hora, com taxa, prazo e termos. */
+    const comTaxa = (nome: string, extra: object = {}) => ({
+      nome,
+      modo: 'horario',
+      hora_abertura: '06:00',
+      hora_fechamento: '22:00',
+      duracao_bloco_minutos: 60,
+      antecedencia_min_dias: 1,
+      antecedencia_max_dias: 30,
+      limite_tipo: 'horas_por_dia',
+      limite_valor: 1,
+      quem_pode_reservar: 'proprietario_e_locatario',
+      taxa_valor: 273,
+      prazo_cancelamento_sem_taxa_dias: 21,
+      termos_uso: '<p>Termos do <b>salão</b></p>',
+      ...extra,
+    });
+
+    /** Criado pela API: nasce com o registro do histórico. */
+    const criarEspaco = async (corpo: object) => {
+      const res = await http()
+        .post('/reservas/espacos')
+        .set('Authorization', `Bearer ${fx.tokens.adminB}`)
+        .send(corpo)
+        .expect(201);
+      const uuid = (res.body as { uuid: string }).uuid;
+      registro.espacos.push(uuid);
+      return uuid;
+    };
+
+    const historicoDe = (uuidEspaco: string) =>
+      knex(TABELA_HISTORICO)
+        .where({ uuid_espaco: uuidEspaco })
+        .orderBy('id', 'asc')
+        .select<
+          Array<{
+            uuid: string;
+            uuid_condominio: string;
+            taxa_valor: string | null;
+            prazo_cancelamento_sem_taxa_dias: number | null;
+            termos_uso: string | null;
+            created_by: string;
+          }>
+        >('uuid', 'uuid_condominio', 'taxa_valor', 'prazo_cancelamento_sem_taxa_dias', 'termos_uso', 'created_by');
+
+    const gravada = (uuid: string) =>
+      knex('reservas').where({ uuid }).first<{
+        ciencia_em: Date | null;
+        uuid_historico_espaco: string | null;
+        created_at: Date;
+      }>('ciencia_em', 'uuid_historico_espaco', 'created_at');
+
+    beforeAll(async () => {
+      salaoComTaxa = await criarEspaco(comTaxa('Ciência salão com taxa'));
+    });
+
+    it('Morador declara ciência: no salão com taxa de R$ 273,00, ciente_taxa: true dá 201; a reserva guarda o instante da ciência e o último registro do histórico do salão, e a resposta não muda', async () => {
+      const [ultimo] = await historicoDe(salaoComTaxa);
+
+      const res = await reservar(moradorU1, {
+        uuid_espaco: salaoComTaxa,
+        data: '2031-03-11',
+        hora_inicio: '08:00',
+        ciente_taxa: true,
+      }).expect(201);
+
+      expect(Object.keys(res.body as object).sort()).toEqual(
+        [...CAMPOS_RESERVA_MORADOR].sort(),
+      );
+      const reserva = await gravada(res.body.uuid as string);
+      expect(reserva.uuid_historico_espaco).toBe(ultimo.uuid);
+      expect(reserva.ciencia_em).toBeInstanceOf(Date);
+      // O instante do mesmo INSERT da reserva.
+      expect(reserva.ciencia_em!.getTime()).toBe(reserva.created_at.getTime());
+      // O registro vigente já era igual ao salão: nenhum registro novo.
+      expect(await historicoDe(salaoComTaxa)).toHaveLength(1);
+    });
+
+    it('Ciência recusada: ciente_taxa: false dá 400 com a mensagem, sem gravar nada', async () => {
+      const res = await reservar(moradorU1, {
+        uuid_espaco: salaoComTaxa,
+        data: '2031-03-12',
+        hora_inicio: '08:00',
+        ciente_taxa: false,
+      }).expect(400);
+
+      expect(res.body).toMatchObject({
+        statusCode: 400,
+        message: MENSAGEM_400_CIENCIA,
+      });
+      expect(
+        await reservasDoEspaco(salaoComTaxa).where({ data: '2031-03-12' }),
+      ).toEqual([]);
+      expect(await historicoDe(salaoComTaxa)).toHaveLength(1);
+    });
+
+    it('App antigo sem o campo: o corpo do app 1.5.0 dá 201, com a ciência nula', async () => {
+      const res = await reservar(moradorU1, {
+        uuid_espaco: salaoComTaxa,
+        data: '2031-03-13',
+        hora_inicio: '08:00',
+      }).expect(201);
+
+      expect(Object.keys(res.body as object).sort()).toEqual(
+        [...CAMPOS_RESERVA_MORADOR].sort(),
+      );
+      expect(await gravada(res.body.uuid as string)).toMatchObject(SEM_CIENCIA);
+    });
+
+    it.each<[string, object, boolean]>([
+      [
+        'sem taxa, com ciente_taxa: true',
+        { taxa_valor: null, prazo_cancelamento_sem_taxa_dias: null },
+        true,
+      ],
+      [
+        'com taxa zero, com ciente_taxa: true',
+        { taxa_valor: 0, prazo_cancelamento_sem_taxa_dias: null },
+        true,
+      ],
+      [
+        'sem taxa, com ciente_taxa: false',
+        { taxa_valor: null, prazo_cancelamento_sem_taxa_dias: null },
+        false,
+      ],
+    ])(
+      'Espaço %s: o campo é ignorado, 201 com a ciência nula e nada no histórico além do registro da criação',
+      async (rotulo, taxa, ciente) => {
+        const espaco = await criarEspaco(
+          comTaxa(`Ciência ignorada ${rotulo}`, {
+            ...taxa,
+            termos_uso: null,
+          }),
+        );
+
+        const res = await reservar(moradorU1, {
+          uuid_espaco: espaco,
+          data: '2031-03-16',
+          hora_inicio: '08:00',
+          ciente_taxa: ciente,
+        }).expect(201);
+
+        expect(await gravada(res.body.uuid as string)).toMatchObject(
+          SEM_CIENCIA,
+        );
+        expect(await historicoDe(espaco)).toHaveLength(1);
+      },
+    );
+
+    it('Taxa alterada depois da reserva: a reserva continua apontando para o registro do histórico com a taxa que o morador viu', async () => {
+      const espaco = await criarEspaco(comTaxa('Ciência taxa alterada'));
+      const res = await reservar(moradorU1, {
+        uuid_espaco: espaco,
+        data: '2031-03-14',
+        hora_inicio: '08:00',
+        ciente_taxa: true,
+      }).expect(201);
+      const vista = (await gravada(res.body.uuid as string))
+        .uuid_historico_espaco;
+
+      await http()
+        .patch(`/reservas/espacos/${espaco}`)
+        .set('Authorization', `Bearer ${fx.tokens.adminB}`)
+        .send({ taxa_valor: 300 })
+        .expect(200);
+
+      expect(
+        (await gravada(res.body.uuid as string)).uuid_historico_espaco,
+      ).toBe(vista);
+      const registros = await historicoDe(espaco);
+      expect(registros.map((r) => r.taxa_valor)).toEqual(['273.00', '300.00']);
+      expect(registros.find((r) => r.uuid === vista)).toMatchObject({
+        taxa_valor: '273.00',
+        prazo_cancelamento_sem_taxa_dias: 21,
+        termos_uso: '<p>Termos do <b>salão</b></p>',
+      });
+    });
+
+    it('Espaço sem registro no histórico (gravado pela API 1.5.0 na janela do deploy): a reserva com ciência grava um registro de conferência com os valores do espaço e o referencia', async () => {
+      const espaco = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: 'Ciência espaço sem histórico',
+        quem_pode_reservar: 'proprietario_e_locatario',
+        taxa_valor: 150,
+        prazo_cancelamento_sem_taxa_dias: 7,
+        termos_uso: '<p>Termos antigos</p>',
+      });
+      expect(await historicoDe(espaco)).toEqual([]);
+
+      const res = await reservar(moradorU1, {
+        uuid_espaco: espaco,
+        data: '2031-03-15',
+        hora_inicio: '08:00',
+        ciente_taxa: true,
+      }).expect(201);
+
+      const registros = await historicoDe(espaco);
+      expect(registros).toEqual([
+        {
+          uuid: expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown,
+          uuid_condominio: fx.condominioB.uuid,
+          taxa_valor: '150.00',
+          prazo_cancelamento_sem_taxa_dias: 7,
+          termos_uso: '<p>Termos antigos</p>',
+          created_by: AUTORIA_CONFERENCIA,
+        },
+      ]);
+      expect(
+        (await gravada(res.body.uuid as string)).uuid_historico_espaco,
+      ).toBe(registros[0].uuid);
+    });
+
+    it('Espaço alterado direto no banco depois do último registro (como pela API 1.5.0): a reserva com ciência grava um registro de conferência com os valores atuais e o referencia', async () => {
+      const espaco = await criarEspaco(comTaxa('Ciência alterado no banco'));
+      await knex('espacos').where({ uuid: espaco }).update({ taxa_valor: 320 });
+
+      const res = await reservar(moradorU1, {
+        uuid_espaco: espaco,
+        data: '2031-03-17',
+        hora_inicio: '08:00',
+        ciente_taxa: true,
+      }).expect(201);
+
+      const registros = await historicoDe(espaco);
+      expect(registros.map((r) => [r.taxa_valor, r.created_by])).toEqual([
+        ['273.00', fx.b.admin.email],
+        ['320.00', AUTORIA_CONFERENCIA],
+      ]);
+      expect(
+        (await gravada(res.body.uuid as string)).uuid_historico_espaco,
+      ).toBe(registros[1].uuid);
+    });
+
+    it('recusa de regra depois da ciência (horário ocupado): 409 sem gravar a reserva nem o registro de conferência', async () => {
+      const espaco = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: 'Ciência espaço ocupado',
+        quem_pode_reservar: 'proprietario_e_locatario',
+        taxa_valor: 150,
+      });
+      await inserirReservaE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        uuidEspaco: espaco,
+        uuidUnidade: fx.condominioB.outraUnidade.uuid,
+        uuidUsuario: fx.b.moradorAtivo.uuid,
+        data: '2031-03-18',
+        horaInicio: '08:00',
+        horaFim: '09:00',
+      });
+
+      const res = await reservar(moradorU1, {
+        uuid_espaco: espaco,
+        data: '2031-03-18',
+        hora_inicio: '08:00',
+        ciente_taxa: true,
+      }).expect(409);
+
+      expect(res.body).toMatchObject({ codigo: 'HORARIO_OCUPADO' });
+      expect(await reservasDoEspaco(espaco)).toHaveLength(1);
+      expect(await historicoDe(espaco)).toEqual([]);
+    });
   });
 });

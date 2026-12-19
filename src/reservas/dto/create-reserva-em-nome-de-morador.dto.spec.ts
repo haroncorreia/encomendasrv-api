@@ -90,4 +90,18 @@ describe('CreateReservaEmNomeDeMoradorDto', () => {
       }),
     ).toEqual(['property uuid_unidade should not exist']);
   });
+
+  /**
+   * Card #308 (change `ciencia-da-taxa-na-reserva`, design D5, spec
+   * `reservas-de-espacos`, "Reservas sem ciência"): a ciência da taxa é só do
+   * `POST /reservas`. A reserva pela administração continua sem o campo.
+   */
+  it.each([true, false])(
+    'ciente_taxa %s: 400, a reserva da administração não leva ciência',
+    async (valor) => {
+      expect(await mensagensDo400({ ...corpo, ciente_taxa: valor })).toEqual([
+        'property ciente_taxa should not exist',
+      ]);
+    },
+  );
 });

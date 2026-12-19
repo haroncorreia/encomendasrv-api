@@ -580,7 +580,8 @@ export async function criarFixtureDoisCondominios(
  * `transportadorasCriadas`. Desde a change `reservas-de-espacos`, também as
  * reservas, os bloqueios e os espaços do B, as reservas feitas, canceladas,
  * decididas ou registradas por usuários da fixture (em qualquer condomínio)
- * e os módulos ligados no B.
+ * e os módulos ligados no B; desde a change `ciencia-da-taxa-na-reserva`, o
+ * histórico das informações dos espaços do B.
  */
 export async function removerFixtureDoisCondominios(
   knex: Knex,
@@ -641,6 +642,19 @@ export async function removerFixtureDoisCondominios(
     .orWhereIn('cancelada_por', usuarios)
     .orWhereIn('decidida_por', usuarios)
     .orWhereIn('registrada_por', usuarios)
+    .del();
+  // Histórico das informações do espaço (change `ciencia-da-taxa-na-reserva`):
+  // a API só insere nele, e as FKs para espaços e condomínios são RESTRICT.
+  // Saem os registros dos espaços do B, depois das reservas que os
+  // referenciam e antes dos espaços.
+  await knex('espaco_historico_informacoes')
+    .where('uuid_condominio', fixture.condominioB.uuid)
+    .orWhereIn(
+      'uuid_espaco',
+      knex('espacos')
+        .where('uuid_condominio', fixture.condominioB.uuid)
+        .select('uuid'),
+    )
     .del();
   await knex('espaco_bloqueios')
     .where('uuid_condominio', fixture.condominioB.uuid)

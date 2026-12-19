@@ -135,7 +135,10 @@ export function quemReservou(linha: LinhaReservaComRelacoes): ReservadoPor {
   };
 }
 
-/** Item da agenda do admin (e dos conflitos de um bloqueio). */
+/**
+ * Item da agenda do admin (e dos conflitos de um bloqueio e das respostas de
+ * admin e super), com o instante da ciência da taxa (card #308).
+ */
 export function itemDeAgenda(
   linha: LinhaReservaComRelacoes,
   ator: Pick<JwtPayload, 'perfil'>,
@@ -194,6 +197,9 @@ export function itemDeAgenda(
       linha.registrador_perfil,
       ator,
     ),
+    // Card #308 (design D7): só o instante; a referência ao histórico fica
+    // na reserva, sem rota de leitura.
+    ciencia_em: linha.ciencia_em,
   };
 }
 

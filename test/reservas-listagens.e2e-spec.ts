@@ -74,6 +74,8 @@ const CAMPOS_RESERVA_AGENDA = [
   'encerrada',
   // Change `reserva-pela-administracao` (design D6).
   'registrada_por',
+  // Change `ciencia-da-taxa-na-reserva` (card #308, design D7).
+  'ciencia_em',
 ];
 
 interface Item {
@@ -803,5 +805,90 @@ describe('Reservas: minhas e agenda (e2e)', () => {
     } finally {
       await definirModuloReservas(knex, fx.condominioB.uuid, true);
     }
+  });
+
+  /**
+   * Ciência da taxa na agenda (card #308, change `ciencia-da-taxa-na-reserva`,
+   * tarefa 2.6, design D7, spec `reservas-de-espacos`, "Agenda do condomínio
+   * para o admin", "Ciência na agenda"): o item da agenda traz `ciencia_em`
+   * (ISO, ou nulo sem ciência); as reservas do morador não mudam.
+   */
+  describe('ciência da taxa na agenda', () => {
+    let salaoComTaxa: string;
+    const rc: Record<string, string> = {};
+
+    beforeAll(async () => {
+      salaoComTaxa = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: 'Lista salão com taxa',
+        taxa_valor: 273,
+        prazo_cancelamento_sem_taxa_dias: 21,
+      });
+
+      // Com ciência, pela API, como o app novo reserva.
+      const res = await request(app.getHttpServer())
+        .post('/reservas')
+        .set('Authorization', `Bearer ${moradorU1}`)
+        .send({
+          uuid_espaco: salaoComTaxa,
+          data: '2031-03-24',
+          hora_inicio: '08:00',
+          ciente_taxa: true,
+        })
+        .expect(201);
+      rc.comCiencia = (res.body as { uuid: string }).uuid;
+      registro.reservas.push(rc.comCiencia);
+
+      // Sem ciência, como a gravada pelo app 1.5.0.
+      rc.semCiencia = await inserirReservaE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        uuidEspaco: salaoComTaxa,
+        uuidUnidade: fx.condominioB.outraUnidade.uuid,
+        uuidUsuario: moradorU2.uuid,
+        data: '2031-03-24',
+        horaInicio: '09:00',
+        horaFim: '10:00',
+      });
+    });
+
+    it.each<[string, () => string, () => string]>([
+      ['admin', () => fx.tokens.adminB, () => ''],
+      [
+        'super',
+        () => fx.tokens.super,
+        () => `&uuid_condominio=${fx.condominioB.uuid}`,
+      ],
+    ])(
+      'Ciência na agenda (%s): a reserva com ciência traz ciencia_em com o instante, em ISO; a feita pelo app 1.5.0, nulo',
+      async (_rotulo, token, extra) => {
+        const res = await get(
+          token(),
+          `/reservas?uuid_espaco=${salaoComTaxa}${extra()}`,
+        ).expect(200);
+        const gravada = await knex('reservas')
+          .where({ uuid: rc.comCiencia })
+          .first<{ ciencia_em: Date }>('ciencia_em');
+
+        expect(
+          (res.body as { data: Array<Record<string, unknown>> }).data.map(
+            (item) => [item.uuid, item.ciencia_em],
+          ),
+        ).toEqual([
+          [rc.comCiencia, gravada.ciencia_em.toISOString()],
+          [rc.semCiencia, null],
+        ]);
+      },
+    );
+
+    it('as reservas do morador (/reservas/minhas) não trazem a ciência', async () => {
+      const itens = (await get(moradorU1, '/reservas/minhas').expect(200))
+        .body as Array<Record<string, unknown>>;
+      const item = itens.find((i) => i.uuid === rc.comCiencia);
+
+      expect(item).toBeDefined();
+      expect(Object.keys(item!).sort()).toEqual(
+        [...CAMPOS_RESERVA_MORADOR].sort(),
+      );
+    });
   });
 });
