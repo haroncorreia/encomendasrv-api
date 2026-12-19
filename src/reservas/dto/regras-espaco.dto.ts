@@ -12,6 +12,9 @@ export const FORMATO_HORA_FECHAMENTO = /^(([01]\d|2[0-3]):[0-5]\d|24:00)$/;
 /** Maior antecedência e prazo aceitos, em dias (10 anos). */
 export const MAXIMO_DIAS = 3650;
 
+/** Tamanho máximo do HTML dos termos de uso recebido (card #307, design D3). */
+export const MAXIMO_TERMOS_USO = 20000;
+
 /** Texto vazio (ou só com espaços) vale como nulo; o resto é aparado. */
 const textoOuNulo = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() || null : value;
@@ -115,4 +118,19 @@ export class RegrasEspacoDto {
   @IsOptional()
   @TextoAte(500, 'As observações devem ter até 500 caracteres.')
   observacoes?: string | null;
+
+  /**
+   * Termos de uso do espaço (change `termos-de-uso-por-espaco`, card #307,
+   * spec `espacos-reservaveis`): o HTML do editor, validado como veio (texto
+   * de até 20.000 caracteres, ou nulo) e limpo pelo service antes de gravar
+   * (`regras/termos-de-uso.ts`). Opcional nos dois corpos: o POST sem ele
+   * cria o espaço sem termos, e o PATCH sem ele (o dos apps 1.5.0) mantém os
+   * gravados. Nulo apaga os termos.
+   */
+  @IsOptional()
+  @TextoAte(
+    MAXIMO_TERMOS_USO,
+    'Os termos de uso devem ser um texto de até 20.000 caracteres.',
+  )
+  termos_uso?: string | null;
 }

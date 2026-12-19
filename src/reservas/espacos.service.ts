@@ -26,6 +26,7 @@ import {
   horaCurta,
   normalizarConfiguracao,
 } from './regras/configuracao-espaco';
+import { limparTermosDeUso } from './regras/termos-de-uso';
 import { MENSAGEM_SUPER_SEM_CONDOMINIO } from './reservas.constants';
 
 const TABELA = 'espacos';
@@ -119,6 +120,10 @@ function novoOuAtual<T>(enviado: T | undefined, atual: T): T {
  *   um;
  * - o nome é único no condomínio (409), e a configuração de cada modo é
  *   validada sobre o estado final do espaço (400);
+ * - os termos de uso (card #307, change `termos-de-uso-por-espaco`) são
+ *   gravados limpos (`limparTermosDeUso`): só a formatação simples, sem
+ *   atributos, e nulo quando não sobra texto. Vão em todas as respostas de
+ *   espaço, a todos os perfis, e o PATCH sem eles mantém os gravados;
  * - não há exclusão: o admin desativa.
  *
  * O escopo vem do `EscopoCondominioService`, aplicado aqui, e não no
@@ -332,6 +337,8 @@ export class EspacosService {
         prazo_cancelamento_sem_taxa_dias:
           dto.prazo_cancelamento_sem_taxa_dias ?? null,
         observacoes: dto.observacoes ?? null,
+        // Sem o campo (o corpo da 1.5.0), o espaço nasce sem termos.
+        termos_uso: limparTermosDeUso(dto.termos_uso ?? null),
         created_by: user.email,
         updated_by: user.email,
       }),
@@ -434,6 +441,11 @@ export class EspacosService {
           }),
           ...(dto.observacoes !== undefined && {
             observacoes: dto.observacoes,
+          }),
+          // Card #307: o PATCH sem os termos, como o do web e do app 1.5.0,
+          // mantém os gravados; nulo (ou HTML sem texto) os apaga.
+          ...(dto.termos_uso !== undefined && {
+            termos_uso: limparTermosDeUso(dto.termos_uso),
           }),
           updated_at: new Date(),
           updated_by: user.email,

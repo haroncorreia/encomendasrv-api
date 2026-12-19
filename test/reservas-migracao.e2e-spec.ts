@@ -53,6 +53,15 @@ const COLUNAS_RECORRENCIA_SEMANAL = {
   hora_fim: { tipo: 'time', nula: 'YES', padrao: 'NULL' },
 };
 
+/**
+ * Migration da change `termos-de-uso-por-espaco` (card #307, design D3):
+ * `espacos.termos_uso`, os termos de uso do espaço, em HTML limpo.
+ */
+const SUFIXO_TERMOS_USO = '_alter_espacos_add_termos_uso.ts';
+
+/** Como o `information_schema` descreve `termos_uso`. */
+const COLUNA_TERMOS_USO = { tipo: 'mediumtext', nula: 'YES', padrao: 'NULL' };
+
 interface ColunaNoBanco {
   coluna: string;
   tipo: string;
@@ -84,6 +93,8 @@ const migracaoDoExibirQuemReservou = () =>
 
 const migracaoDaRecorrenciaSemanal = () =>
   migracaoObrigatoria(SUFIXO_RECORRENCIA_SEMANAL);
+
+const migracaoDosTermosDeUso = () => migracaoObrigatoria(SUFIXO_TERMOS_USO);
 
 /**
  * Tabelas novas de espaços, bloqueios (tarefa 2.1) e reservas (tarefa 3.1)
@@ -297,6 +308,8 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
           padrao: 'NULL',
         },
         observacoes: { tipo: 'varchar(500)', nula: 'YES', padrao: 'NULL' },
+        // Change `termos-de-uso-por-espaco` (card #307, design D3).
+        termos_uso: COLUNA_TERMOS_USO,
         created_at: {
           tipo: 'timestamp',
           nula: 'NO',
@@ -443,14 +456,15 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
     // 3.1) dependem delas: o `down` começa pela última migration aplicada. As
     // colunas `registrada_por` (change `reserva-pela-administracao`), de
     // `reservas`, `exibir_quem_reservou` (change
-    // `exibir-quem-reservou-por-espaco`), de `espacos`, e as da recorrência
-    // semanal (change `bloqueios-recorrentes-por-horario`), de
-    // `espaco_bloqueios`, saem primeiro e voltam com o `latest`: se ficassem
-    // registradas, o `latest` recriaria a tabela sem elas.
+    // `exibir-quem-reservou-por-espaco`) e `termos_uso` (change
+    // `termos-de-uso-por-espaco`), de `espacos`, e as da recorrência semanal
+    // (change `bloqueios-recorrentes-por-horario`), de `espaco_bloqueios`,
+    // saem primeiro e voltam com o `latest`: se ficassem registradas, o
+    // `latest` recriaria a tabela sem elas.
     const aplicadas = (await knex('knex_migrations').pluck('name')) as string[];
     const daChange = aplicadas
       .filter((nome) =>
-        /_(create_(espacos|espaco_bloqueios|reservas)_table|alter_reservas_add_registrada_por|alter_espacos_add_exibir_quem_reservou|alter_espaco_bloqueios_add_recorrencia_semanal)\.ts$/.test(
+        /_(create_(espacos|espaco_bloqueios|reservas)_table|alter_reservas_add_registrada_por|alter_espacos_add_(exibir_quem_reservou|termos_uso)|alter_espaco_bloqueios_add_recorrencia_semanal)\.ts$/.test(
           nome,
         ),
       )
@@ -805,6 +819,89 @@ describe('Reservas: migrations de espaços, bloqueios e reservas (e2e)', () => {
 
       await knex.migrate.latest();
       expect(await colunasDaRecorrencia()).toEqual(COLUNAS_RECORRENCIA_SEMANAL);
+    });
+  });
+
+  /**
+   * `espacos.termos_uso` (change `termos-de-uso-por-espaco`, card #307,
+   * tarefa 1.3, design D3): os termos de uso do espaço, em HTML limpo.
+   * MEDIUMTEXT, porque o HTML limpo pode passar dos 65.535 bytes de um TEXT.
+   * Aditiva: os espaços que já existem e o INSERT da API 1.5.0, que não envia
+   * a coluna, ficam sem termos (nulo); idempotente, como as migrations da F1.
+   */
+  describe('termos_uso (termos de uso do espaço)', () => {
+    const termosDo = (uuid: string) =>
+      knex('espacos').where({ uuid }).first('termos_uso');
+
+    it('existe a migration', () => {
+      expect(migracaoDosTermosDeUso()).toBeDefined();
+    });
+
+    it('MEDIUMTEXT nula, sem padrão, logo depois de observacoes', async () => {
+      expect((await colunas('espacos')).termos_uso).toEqual(COLUNA_TERMOS_USO);
+
+      const ordem = Object.keys(await colunas('espacos'));
+      expect(ordem[ordem.indexOf('observacoes') + 1]).toBe('termos_uso');
+    });
+
+    it('guarda inteiro um HTML com mais de 65.535 bytes, que não caberia num TEXT', async () => {
+      const condominio = await inserirCondominio('termos_uso_tamanho');
+      const uuid = await inserirEspaco(condominio, 'Espaço termos longos');
+      // 30.000 "€" de 3 bytes: 90.007 bytes em utf8mb4.
+      const termos = `<p>${'€'.repeat(30000)}</p>`;
+
+      await knex('espacos').where({ uuid }).update({ termos_uso: termos });
+
+      expect(await termosDo(uuid)).toEqual({ termos_uso: termos });
+    });
+
+    it('o espaço gravado antes da migration e o INSERT da API 1.5.0 ficam sem termos; o down remove a coluna, e o latest a recria', async () => {
+      const nome = migracaoDosTermosDeUso();
+      const condominio = await inserirCondominio('termos_uso');
+
+      await knex.migrate.down({ name: nome });
+      expect(await colunas('espacos')).not.toHaveProperty('termos_uso');
+      expect(await registrada(nome)).toBe(false);
+
+      // Espaço gravado pela API 1.5.0, que não conhece a coluna.
+      const antes = await inserirEspaco(condominio, 'Espaço antes dos termos');
+
+      await knex.migrate.latest();
+
+      expect(await registrada(nome)).toBe(true);
+      expect(await termosDo(antes)).toEqual({ termos_uso: null });
+
+      // A 1.5.0 continua no ar durante o deploy: o INSERT dela, sem a
+      // coluna, grava nulo.
+      const depois = await inserirEspaco(
+        condominio,
+        'Espaço depois dos termos',
+      );
+      expect(await termosDo(depois)).toEqual({ termos_uso: null });
+    });
+
+    it('retomada: com a coluna já criada e a migration sem registro, o latest só a registra', async () => {
+      const nome = migracaoDosTermosDeUso();
+      // Estado de uma execução que caiu entre o DDL e o registro.
+      await knex('knex_migrations').where({ name: nome }).del();
+
+      await knex.migrate.latest();
+
+      expect(await registrada(nome)).toBe(true);
+      expect((await colunas('espacos')).termos_uso).toEqual(COLUNA_TERMOS_USO);
+    });
+
+    it('rollback interrompido: sem a coluna, o down não falha', async () => {
+      const nome = migracaoDosTermosDeUso();
+      await knex.schema.alterTable('espacos', (table) => {
+        table.dropColumn('termos_uso');
+      });
+
+      await knex.migrate.down({ name: nome });
+      expect(await registrada(nome)).toBe(false);
+
+      await knex.migrate.latest();
+      expect((await colunas('espacos')).termos_uso).toEqual(COLUNA_TERMOS_USO);
     });
   });
 });

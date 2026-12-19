@@ -47,6 +47,10 @@ describe('DTOs de espaços', () => {
     quem_pode_reservar: 'proprietario',
   };
 
+  /** Termos de uso do espaço (card #307): tipo e tamanho, antes da limpeza. */
+  const MENSAGEM_TERMOS_USO =
+    'Os termos de uso devem ser um texto de até 20.000 caracteres.';
+
   describe('CreateEspacoDto', () => {
     it('Admin cria um espaço: corpo completo do modo horário é aceito', async () => {
       await expect(validar(CreateEspacoDto, quadra)).resolves.toMatchObject(
@@ -73,6 +77,27 @@ describe('DTOs de espaços', () => {
         await expect(
           validar(CreateEspacoDto, { ...quadra, exibir_quem_reservou: valor }),
         ).resolves.toMatchObject({ exibir_quem_reservou: valor });
+      },
+    );
+
+    it('sem termos_uso (payload da 1.5.0), o campo fica ausente', async () => {
+      const dto = await validar(CreateEspacoDto, quadra);
+      expect(dto.termos_uso).toBeUndefined();
+    });
+
+    it.each<[string, string | null]>([
+      ['HTML formatado', '<p>Regras <b>gerais</b></p><ol><li>Limpar</li></ol>'],
+      ['20.000 caracteres', 'x'.repeat(20000)],
+      ['nulo', null],
+      ['texto vazio', ''],
+    ])(
+      'termos_uso com %s é aceito como veio (a limpeza é do service)',
+      async (_rotulo, termos) => {
+        const dto = await validar(CreateEspacoDto, {
+          ...quadra,
+          termos_uso: termos,
+        });
+        expect(dto.termos_uso).toBe(termos);
       },
     );
 
@@ -229,6 +254,12 @@ describe('DTOs de espaços', () => {
         'As observações devem ter até 500 caracteres.',
       ],
       [
+        'termos de uso com mais de 20.000 caracteres',
+        { termos_uso: 'x'.repeat(20001) },
+        MENSAGEM_TERMOS_USO,
+      ],
+      ['termos de uso numéricos', { termos_uso: 123 }, MENSAGEM_TERMOS_USO],
+      [
         'condomínio que não é UUID',
         { uuid_condominio: 'rv' },
         'O condomínio deve ser um UUID válido.',
@@ -254,11 +285,13 @@ describe('DTOs de espaços', () => {
         exibir_quem_reservou: dto.exibir_quem_reservou,
         ativo: dto.ativo,
         nome: dto.nome,
+        termos_uso: dto.termos_uso,
       }).toEqual({
         requer_aprovacao: undefined,
         exibir_quem_reservou: undefined,
         ativo: undefined,
         nome: undefined,
+        termos_uso: undefined,
       });
     });
 
@@ -281,6 +314,15 @@ describe('DTOs de espaços', () => {
       await expect(
         validar(UpdateEspacoDto, { taxa_valor: null, observacoes: null }),
       ).resolves.toMatchObject({ taxa_valor: null, observacoes: null });
+    });
+
+    it('termos_uso nulo é aceito, para apagar os termos; com HTML, é aceito como veio', async () => {
+      await expect(
+        validar(UpdateEspacoDto, { termos_uso: null }),
+      ).resolves.toMatchObject({ termos_uso: null });
+      await expect(
+        validar(UpdateEspacoDto, { termos_uso: '<p>Regras</p>' }),
+      ).resolves.toMatchObject({ termos_uso: '<p>Regras</p>' });
     });
 
     it.each<[string, Record<string, unknown>, string]>([
@@ -309,6 +351,16 @@ describe('DTOs de espaços', () => {
         'limite zero',
         { limite_valor: 0 },
         'O valor do limite deve ser um número inteiro de 1 a 999.',
+      ],
+      [
+        'termos de uso com mais de 20.000 caracteres',
+        { termos_uso: 'x'.repeat(20001) },
+        MENSAGEM_TERMOS_USO,
+      ],
+      [
+        'termos de uso que não são texto',
+        { termos_uso: ['<p>Regras</p>'] },
+        MENSAGEM_TERMOS_USO,
       ],
     ])('%s: 400', async (_rotulo, corpo, mensagem) => {
       expect(await mensagensDo400(UpdateEspacoDto, corpo)).toEqual([mensagem]);

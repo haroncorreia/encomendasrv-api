@@ -60,6 +60,8 @@ const CAMPOS_ESPACO = [
   'taxa_valor',
   'prazo_cancelamento_sem_taxa_dias',
   'observacoes',
+  // Change `termos-de-uso-por-espaco` (card #307).
+  'termos_uso',
 ];
 /** Autoria, só para quem gere os espaços (admin e super). */
 const CAMPOS_AUTORIA = ['created_at', 'created_by', 'updated_at', 'updated_by'];
@@ -123,7 +125,8 @@ describe('Reservas: espaços (e2e)', () => {
 
   /**
    * Corpo completo que o web 1.5.0 envia (`NovoEspacoInput` da tag v1.5.0):
-   * todos os campos que ele conhece, sem `exibir_quem_reservou`.
+   * todos os campos que ele conhece, sem `exibir_quem_reservou` nem
+   * `termos_uso`.
    */
   const corpoDoWeb150 = (rotulo: string) =>
     quadra(rotulo, {
@@ -804,6 +807,247 @@ describe('Reservas: espaços (e2e)', () => {
       }).expect(400);
 
       expect(res.body.message).toEqual(MENSAGEM_400_TAXA_COM_PRAZO);
+    });
+  });
+
+  /**
+   * Termos de uso do espaço (card #307, change `termos-de-uso-por-espaco`,
+   * tarefa 1.4, spec `espacos-reservaveis`, "Termos de uso do espaço" e
+   * "Termos de uso sem HTML perigoso"): o HTML recebido (até 20.000
+   * caracteres) vai limpo para o banco e para as respostas, de todos os
+   * perfis; o PATCH sem o campo, como o do web e do app 1.5.0, mantém os
+   * termos gravados.
+   */
+  describe('Termos de uso', () => {
+    const MENSAGEM_400_TERMOS_USO = [
+      'Os termos de uso devem ser um texto de até 20.000 caracteres.',
+    ];
+
+    /** Negrito e lista numerada, como o editor do admin os envia. */
+    const TERMOS_FORMATADOS =
+      '<div>Use o espaço com <b>cuidado</b>:</div>' +
+      '<ol><li>Limpe ao sair</li><li>Devolva a <strong>chave</strong></li></ol>';
+
+    const termosNoBanco = async (uuid: string) =>
+      (await espacoNoBanco(uuid)).termos_uso as string | null;
+
+    const daLista = (lista: EspacoResposta[], uuid: string) =>
+      lista.find((e) => e.uuid === uuid);
+
+    it('Admin grava os termos com formatação: 201 com o negrito e a lista, na resposta, no banco e na listagem', async () => {
+      const res = registrar(
+        await criar(
+          fx.tokens.adminB,
+          quadra('Termos formatados', { termos_uso: TERMOS_FORMATADOS }),
+        ).expect(201),
+      );
+
+      expect(res.body.termos_uso).toBe(TERMOS_FORMATADOS);
+      expect(await termosNoBanco(res.body.uuid as string)).toBe(
+        TERMOS_FORMATADOS,
+      );
+      const lista = (await listar(fx.tokens.adminB).expect(200))
+        .body as EspacoResposta[];
+      expect(daLista(lista, res.body.uuid as string)).toMatchObject({
+        termos_uso: TERMOS_FORMATADOS,
+      });
+    });
+
+    it('Script e atributos de evento: o POST grava e devolve a versão limpa, sem script, imagem, iframe, atributo nem link, com o texto "link"', async () => {
+      const res = registrar(
+        await criar(
+          fx.tokens.adminB,
+          quadra('Termos perigosos', {
+            termos_uso:
+              '<p onclick="alert(1)" style="color:red">Regras ' +
+              '<strong class="x">gerais</strong></p>' +
+              '<script>alert(1)</script><img src=x onerror=alert(1)>' +
+              '<iframe src="https://exemplo.com"></iframe>' +
+              '<p><a href="javascript:alert(1)">link</a><br></p>',
+          }),
+        ).expect(201),
+      );
+
+      const limpo = '<p>Regras <strong>gerais</strong></p><p>link<br /></p>';
+      expect(res.body.termos_uso).toBe(limpo);
+      expect(await termosNoBanco(res.body.uuid as string)).toBe(limpo);
+    });
+
+    it('Só formatação vazia: <p><br></p> com &nbsp; e espaços é gravado nulo', async () => {
+      const res = registrar(
+        await criar(
+          fx.tokens.adminB,
+          quadra('Termos vazios', { termos_uso: '<p><br></p> &nbsp; ' }),
+        ).expect(201),
+      );
+
+      expect(res.body.termos_uso).toBeNull();
+      expect(await termosNoBanco(res.body.uuid as string)).toBeNull();
+    });
+
+    it('o corpo do web 1.5.0, sem termos_uso, continua 201, com o espaço sem termos', async () => {
+      const res = registrar(
+        await criar(
+          fx.tokens.adminB,
+          corpoDoWeb150('Web 1.5.0 sem termos'),
+        ).expect(201),
+      );
+
+      expect(res.body).toMatchObject({ termos_uso: null });
+      expect(await termosNoBanco(res.body.uuid as string)).toBeNull();
+    });
+
+    it('o limite é do HTML recebido: 20.000 caracteres são aceitos, e o HTML limpo, maior, é gravado inteiro', async () => {
+      // 20.000 caracteres; cada "&" vira "&amp;" na limpeza.
+      const res = registrar(
+        await criar(
+          fx.tokens.adminB,
+          quadra('Termos no limite', {
+            termos_uso: `<p>${'&'.repeat(19993)}</p>`,
+          }),
+        ).expect(201),
+      );
+
+      const limpo = `<p>${'&amp;'.repeat(19993)}</p>`;
+      expect(res.body.termos_uso).toBe(limpo);
+      expect(await termosNoBanco(res.body.uuid as string)).toBe(limpo);
+    });
+
+    it.each<[string, unknown]>([
+      ['mais de 20.000 caracteres', `<p>${'x'.repeat(19994)}</p>`],
+      ['um número', 123],
+      ['uma lista', ['<p>Regras</p>']],
+    ])(
+      'Termos longos demais ou que não são texto: POST com %s dá 400 sem gravar nada',
+      async (_rotulo, termos) => {
+        const corpo = quadra('Termos inválidos', { termos_uso: termos });
+
+        const res = await criar(fx.tokens.adminB, corpo).expect(400);
+
+        expect(res.body.message).toEqual(MENSAGEM_400_TERMOS_USO);
+        expect(
+          await knex('espacos').where({ nome: corpo.nome }).first(),
+        ).toBeUndefined();
+      },
+    );
+
+    describe('PATCH', () => {
+      const TERMOS_GRAVADOS = '<p>Termos <b>gravados</b></p>';
+      let espaco: string;
+
+      beforeEach(async () => {
+        espaco = await inserirEspacoE2E(knex, registro, {
+          uuidCondominio: fx.condominioB.uuid,
+          nome: nomeNovo('Termos PATCH'),
+          termos_uso: TERMOS_GRAVADOS,
+        });
+      });
+
+      it('Admin altera os termos: 200 com os termos novos, limpos', async () => {
+        const res = await alterar(fx.tokens.adminB, espaco, {
+          termos_uso: '<p>Termos <u>novos</u><script>alert(1)</script></p>',
+        }).expect(200);
+
+        expect(res.body).toMatchObject({
+          uuid: espaco,
+          termos_uso: '<p>Termos <u>novos</u></p>',
+          updated_by: fx.b.admin.email,
+        });
+        expect(await termosNoBanco(espaco)).toBe('<p>Termos <u>novos</u></p>');
+      });
+
+      it('Alteração sem o campo: o formulário do web 1.5.0 e o { ativo } do app 1.5.0 mantêm os termos gravados', async () => {
+        await alterar(
+          fx.tokens.adminB,
+          espaco,
+          corpoDoWeb150('Web 1.5.0 com termos'),
+        ).expect(200);
+        expect(await termosNoBanco(espaco)).toBe(TERMOS_GRAVADOS);
+
+        const res = await alterar(fx.tokens.adminB, espaco, {
+          ativo: false,
+        }).expect(200);
+
+        expect(res.body).toMatchObject({
+          ativo: false,
+          termos_uso: TERMOS_GRAVADOS,
+        });
+        expect(await termosNoBanco(espaco)).toBe(TERMOS_GRAVADOS);
+      });
+
+      it.each<[string, string | null]>([
+        ['nulo', null],
+        ['o HTML do editor vazio', '<div><br></div>'],
+        ['texto vazio', ''],
+      ])(
+        'termos_uso %s apaga os termos: 200 com termos_uso nulo',
+        async (_rotulo, termos) => {
+          const res = await alterar(fx.tokens.adminB, espaco, {
+            termos_uso: termos,
+          }).expect(200);
+
+          expect(res.body).toMatchObject({ termos_uso: null });
+          expect(await termosNoBanco(espaco)).toBeNull();
+        },
+      );
+
+      it.each<[string, unknown]>([
+        ['mais de 20.000 caracteres', 'x'.repeat(20001)],
+        ['um número', 123],
+        ['um objeto', { html: '<p>Regras</p>' }],
+      ])(
+        'Termos longos demais ou que não são texto: PATCH com %s dá 400 e nada muda',
+        async (_rotulo, termos) => {
+          const antes = await espacoNoBanco(espaco);
+
+          const res = await alterar(fx.tokens.adminB, espaco, {
+            termos_uso: termos,
+          }).expect(400);
+
+          expect(res.body.message).toEqual(MENSAGEM_400_TERMOS_USO);
+          expect(await espacoNoBanco(espaco)).toEqual(antes);
+        },
+      );
+    });
+
+    it('Morador lê os termos: a listagem do morador traz termos_uso, com a formatação', async () => {
+      const res = registrar(
+        await criar(
+          fx.tokens.adminB,
+          quadra('Termos do morador', { termos_uso: TERMOS_FORMATADOS }),
+        ).expect(201),
+      );
+
+      const lista = (await listar(moradorBToken).expect(200))
+        .body as EspacoResposta[];
+
+      expect(daLista(lista, res.body.uuid as string)).toMatchObject({
+        termos_uso: TERMOS_FORMATADOS,
+      });
+    });
+
+    it('Dois condomínios: os termos do espaço do B não chegam ao admin nem ao morador do A, e o admin do A não os altera (403, nada muda)', async () => {
+      const TERMOS_DO_B = '<p>Termos só do condomínio B</p>';
+      const espaco = await inserirEspacoE2E(knex, registro, {
+        uuidCondominio: fx.condominioB.uuid,
+        nome: nomeNovo('Termos do B'),
+        termos_uso: TERMOS_DO_B,
+      });
+
+      for (const token of [fx.tokens.adminA, fx.tokens.moradorA]) {
+        const lista = (await listar(token).expect(200))
+          .body as EspacoResposta[];
+        expect(lista.map((e) => e.uuid)).not.toContain(espaco);
+        expect(lista.map((e) => e.termos_uso)).not.toContain(TERMOS_DO_B);
+      }
+
+      const antes = await espacoNoBanco(espaco);
+      const res = await alterar(fx.tokens.adminA, espaco, {
+        termos_uso: '<p>Termos do A</p>',
+      }).expect(403);
+
+      expect(res.body.message).toBe(MENSAGEM_403_OUTRO);
+      expect(await espacoNoBanco(espaco)).toEqual(antes);
     });
   });
 

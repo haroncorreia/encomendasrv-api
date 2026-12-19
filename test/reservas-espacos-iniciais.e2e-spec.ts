@@ -21,6 +21,9 @@ const REGRAS = [
   'taxa_valor',
   'prazo_cancelamento_sem_taxa_dias',
   'observacoes',
+  // Change `termos-de-uso-por-espaco` (card #307): os espaços iniciais
+  // começam sem termos de uso.
+  'termos_uso',
   'created_by',
 ];
 
@@ -40,6 +43,7 @@ const QUADRA = {
   taxa_valor: null,
   prazo_cancelamento_sem_taxa_dias: null,
   observacoes: null,
+  termos_uso: null,
   created_by: 'system',
 };
 

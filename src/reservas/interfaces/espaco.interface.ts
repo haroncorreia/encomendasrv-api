@@ -28,6 +28,8 @@ export interface Espaco {
   taxa_valor: string | number | null;
   prazo_cancelamento_sem_taxa_dias: number | null;
   observacoes: string | null;
+  /** Change `termos-de-uso-por-espaco` (card #307, design D1 e D3). */
+  termos_uso: string | null;
   created_at: Date;
   created_by: string;
   updated_at: Date;
@@ -63,6 +65,13 @@ export interface EspacoResposta {
   taxa_valor: number | null;
   prazo_cancelamento_sem_taxa_dias: number | null;
   observacoes: string | null;
+  /**
+   * Termos de uso do espaço (change `termos-de-uso-por-espaco`, card #307):
+   * HTML só com `p`, `br`, `div`, `strong`, `b`, `em`, `i`, `u`, `ul`, `ol` e
+   * `li`, sem atributos, limpo pela API antes de gravar. Nulo: sem termos.
+   * Vai a todos os perfis, inclusive ao morador.
+   */
+  termos_uso: string | null;
   /** Autoria: só para admin e super (a do super sai "plataforma" ao admin). */
   created_at?: Date;
   created_by?: string;
